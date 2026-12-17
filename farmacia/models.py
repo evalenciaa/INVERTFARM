@@ -2,7 +2,7 @@ from django.db import models
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 from datetime import date, timedelta
-from django.contrib.auth.models import AbstractUser
+from django.contrib.auth.models import AbstractUser, Group
 from django.contrib.auth.hashers import check_password
 from django.core.mail import send_mail
 from django.conf import settings
@@ -140,6 +140,69 @@ class UsuarioPersonalizado(AbstractUser):
         return 'fa-user'
 
 
+class ConfiguracionGrupoAcceso(models.Model):
+    """Describe el propósito operativo de un grupo de permisos.
+
+    Los permisos siempre viven en ``auth.Group``. Este modelo únicamente hace
+    explícito para TI si se trata del grupo base de un puesto o de una excepción
+    documentada, para que las asignaciones sean auditables y comprensibles.
+    """
+
+    class Tipo(models.TextChoices):
+        BASE = 'BASE', 'Grupo base'
+        EXCEPCION = 'EXCEPCION', 'Grupo de excepción'
+
+    grupo = models.OneToOneField(
+        Group,
+        on_delete=models.CASCADE,
+        related_name='configuracion_acceso',
+    )
+    tipo = models.CharField(max_length=12, choices=Tipo.choices)
+    rol_base = models.CharField(
+        max_length=20,
+        choices=UsuarioPersonalizado.ROLES,
+        blank=True,
+        help_text='Solo se usa en un grupo base; identifica el puesto operativo.',
+    )
+    descripcion = models.TextField(
+        help_text='Indique qué habilita este grupo y, para una excepción, por qué se necesita.'
+    )
+    vigente_hasta = models.DateField(
+        null=True,
+        blank=True,
+        help_text='Opcional. Después de esta fecha el grupo no podrá asignarse a nuevos usuarios.',
+    )
+    activo = models.BooleanField(default=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Configuración de grupo de acceso'
+        verbose_name_plural = 'Configuraciones de grupos de acceso'
+
+    def __str__(self):
+        return f'{self.get_tipo_display()} · {self.grupo.name}'
+
+    @property
+    def esta_vigente(self):
+        return self.activo and (
+            self.vigente_hasta is None or self.vigente_hasta >= timezone.localdate()
+        )
+
+    def clean(self):
+        super().clean()
+        if self.tipo == self.Tipo.BASE:
+            if self.rol_base in ('', 'PENDIENTE'):
+                raise ValidationError({'rol_base': 'Un grupo base debe indicar el puesto operativo.'})
+            if ConfiguracionGrupoAcceso.objects.exclude(pk=self.pk).filter(
+                tipo=self.Tipo.BASE,
+                rol_base=self.rol_base,
+            ).exists():
+                raise ValidationError({'rol_base': 'Ya existe un grupo base para este puesto operativo.'})
+        elif self.rol_base:
+            raise ValidationError({'rol_base': 'Los grupos de excepción no se vinculan a un puesto base.'})
+
+
 class PerfilUsuario(models.Model):
     user = models.OneToOneField(UsuarioPersonalizado, on_delete=models.CASCADE)
     departamento = models.ForeignKey(Departamento, on_delete=models.SET_NULL, null=True, blank=True)
@@ -176,8 +239,8 @@ class PermisosPersonalizados(models.Model):
             ("create_salida", "Puede registrar salidas de medicamentos"),
             
             # PERMISOS DE INVENTARIO (adicionales)
-            ("view_inventario_completo", "Puede ver todo el inventario"),
-            ("edit_inventario", "Puede editar el inventario"),
+            ("view_inventario_general", "Puede consultar inventario general"),
+            ("view_inventario_antibioticos", "Puede consultar inventario de antibióticos"),
             
             # PERMISOS DE GESTIÓN
             ("manage_catalogos", "Puede gestionar catálogos (presentaciones, proveedores)"),
@@ -248,58 +311,27 @@ class Medicamento(models.Model):
     descripcion = models.TextField(verbose_name="Descripción", blank=False)
     codigo_barras = models.CharField(max_length=40, null=True, blank=True)
     costo = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Costo Unitario", default=0.00)
-
-    proveedor = models.ForeignKey(
-        Proveedor, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Proveedor"
-    )
-    presentacion = models.ForeignKey(
-        Presentacion, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Presentación"
-    )
+    proveedor = models.ForeignKey(Proveedor, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Proveedor")
+    presentacion = models.ForeignKey(Presentacion, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Presentación")
     activo = models.BooleanField(default=True)
     es_antibiotico = models.BooleanField(default=False)
-
-    via_administracion = models.CharField(
-        max_length=20,
-        blank=True,
-        null=True,
+    via_administracion = models.CharField(max_length=20, blank=True, null=True,
         choices=[
             ('ORAL', 'Oral'),
             ('INTRAMUSCULAR', 'Intramuscular'),
             ('INTRAVENOSA', 'Intravenosa'),
         ]
     )
-
-    codigo_atc = models.CharField(
-        max_length=20,
-        blank=True,
-        null=True,
-        db_index=True
-    )
-
-    categoria_aware = models.CharField(
-        max_length=10,
-        blank=True,
-        null=True,
+    codigo_atc = models.CharField(max_length=20, blank=True, null=True, db_index=True)
+    categoria_aware = models.CharField(max_length=10, blank=True, null=True,
         choices=[
             ('Access', 'Access'),
             ('Watch', 'Watch'),
             ('Reserve', 'Reserve'),
         ]
     )
-
-    gramos_por_pieza = models.DecimalField(
-        max_digits=10,
-        decimal_places=4,
-        blank=True,
-        null=True
-    )
-
-    valor_atc = models.DecimalField(
-        max_digits=10,
-        decimal_places=4,
-        blank=True,
-        null=True
-    )
+    gramos_por_pieza = models.DecimalField(max_digits=10, decimal_places=4, blank=True, null=True)
+    valor_atc = models.DecimalField(max_digits=10, decimal_places=4, blank=True, null=True)
 
     def __str__(self):
         return f"{self.clave} - {self.descripcion}"
@@ -596,16 +628,9 @@ class Institucion(models.Model):
 
 class SalidaTransferencia(models.Model):
     folio = models.CharField(max_length=20, unique=True)
-    institucion_destino = models.ForeignKey(
-        Institucion, on_delete=models.PROTECT,
-        related_name='transferencias_recibidas',
-        verbose_name="Institución Destino"
-    )
+    institucion_destino = models.ForeignKey(Institucion, on_delete=models.PROTECT, related_name='transferencias_recibidas', verbose_name="Institución Destino")
     fecha = models.DateTimeField(auto_now_add=True)
-    autorizado_por = models.ForeignKey(
-        UsuarioPersonalizado, on_delete=models.SET_NULL,
-        null=True, related_name='transferencias_autorizadas'
-    )
+    autorizado_por = models.ForeignKey(UsuarioPersonalizado, on_delete=models.SET_NULL, null=True, related_name='transferencias_autorizadas')
     observaciones = models.TextField(blank=True, null=True)
 
     class Meta:
@@ -659,8 +684,7 @@ class Entrada(models.Model):
         ('TRANSFERENCIA', 'Entrada por Transferencia'),
     ]
     
-    folio = models.CharField(max_length=50, verbose_name="Folio", blank=True, null=True,
-                             unique=True, help_text="Dejar vacío para generación automática")
+    folio = models.CharField(max_length=50, verbose_name="Folio", blank=True, null=True, unique=True, help_text="Dejar vacío para generación automática")
     fecha = models.DateTimeField(default=timezone.now, verbose_name="Fecha de Entrada")
     tipo_entrada = models.CharField(max_length=20, choices=TIPO_ENTRADA, verbose_name="Tipo de Entrada")
     almacen = models.ForeignKey(Almacen, on_delete=models.PROTECT, null=True, blank=True)
@@ -708,30 +732,13 @@ class Entrada(models.Model):
 
 
 class DetalleEntrada(models.Model):
-    entrada = models.ForeignKey(
-        Entrada, 
-        on_delete=models.CASCADE, 
-        related_name='detalles',
-        verbose_name="Entrada"
-    )
-    medicamento = models.ForeignKey(
-        Medicamento, 
-        on_delete=models.PROTECT,
-        verbose_name="Medicamento"
-    )
+    entrada = models.ForeignKey(Entrada, on_delete=models.CASCADE, related_name='detalles', verbose_name="Entrada")
+    medicamento = models.ForeignKey(Medicamento, on_delete=models.PROTECT,verbose_name="Medicamento")
     lote = models.CharField(max_length=50, verbose_name="Número de Lote")
     caducidad = models.DateField(verbose_name="Fecha de Caducidad")
     cantidad = models.PositiveIntegerField(verbose_name="Cantidad")
-    precio_unitario = models.DecimalField(
-        max_digits=10, 
-        decimal_places=2, 
-        verbose_name="Precio Unitario"
-    )
-    presentacion = models.ForeignKey(
-        Presentacion,
-        on_delete=models.PROTECT,
-        verbose_name="Presentación"
-    )
+    precio_unitario = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Precio Unitario")
+    presentacion = models.ForeignKey(Presentacion, on_delete=models.PROTECT, verbose_name="Presentación")
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
 
@@ -1096,10 +1103,10 @@ def enviar_alerta_stock(lote, cpm_del_medicamento, existencia_total=None):
     </html>
     """
     
-    destinatarios = getattr(settings, 'ALERTAS_STOCK_DESTINATARIOS', [])
-    if not destinatarios:
+    destinatario = getattr(settings, 'CORREO_FARMACIA', '').strip()
+    if not destinatario:
         logger.warning(
-            "Alerta de stock detectada para %s, pero no hay destinatarios configurados",
+            "Alerta de stock detectada para %s, pero no hay correo de farmacia configurado",
             lote.medicamento_id,
         )
         return
@@ -1108,7 +1115,7 @@ def enviar_alerta_stock(lote, cpm_del_medicamento, existencia_total=None):
         asunto, 
         mensaje_texto, 
         settings.DEFAULT_FROM_EMAIL, 
-        destinatarios,
+        [destinatario],
     )
     msg.attach_alternative(mensaje_html, "text/html")
     msg.send()
@@ -1136,11 +1143,11 @@ def verificar_existencia_cpm(sender, instance, **kwargs):
         if stock_bajo and not alerta_enviada:
             lotes.update(alerta_stock_enviada=True)
             try:
-                from .tasks import enviar_alerta_stock_lote
-                enviar_alerta_stock_lote.delay(lote_id, cpm_real, existencia_total)
+                lote = Lote.objects.select_related('medicamento', 'presentacion').get(pk=lote_id)
+                enviar_alerta_stock(lote, cpm_real, existencia_total)
             except Exception:
                 logger.exception(
-                    "No se pudo encolar la alerta de stock del medicamento %s",
+                    "No se pudo enviar la alerta de stock del medicamento %s",
                     medicamento_id,
                 )
                 lotes.update(alerta_stock_enviada=False)

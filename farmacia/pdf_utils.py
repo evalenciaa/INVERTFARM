@@ -79,7 +79,7 @@ def _encabezado(elementos, titulo, responsable, estilos):
     elementos.append(Spacer(1, 5 * mm))
 
 
-def _tabla(datos, anchos, estilos, color_encabezado='#343A40', filas_repetidas=1):
+def _tabla(datos, anchos, estilos, color_encabezado='#10493E', filas_repetidas=1):
     tabla = LongTable(
         datos, colWidths=anchos, repeatRows=filas_repetidas,
         splitByRow=1, hAlign='CENTER',

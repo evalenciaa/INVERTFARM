@@ -82,7 +82,11 @@ def descontar_lotes(cantidades_por_lote):
 
 
 def surtir_fefo(medicamento_id, cantidad, lote_preferido_id=None):
-    """Descuenta por lote preferido y después FEFO dentro de atomic()."""
+    """Descuenta una cantidad usando todos los lotes necesarios en orden FEFO.
+
+    ``lote_preferido_id`` se conserva por compatibilidad con otros flujos; se
+    debe omitir cuando se requiere un surtido estrictamente FEFO.
+    """
     cantidad = int(cantidad)
     if cantidad < 0:
         raise ValidationError("La cantidad surtida no puede ser negativa.")

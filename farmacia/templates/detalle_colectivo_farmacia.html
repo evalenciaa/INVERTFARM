@@ -20,7 +20,7 @@
                 <span class="nav-section-label">Navegación</span>
                 <a href="{% url 'principal' %}" class="nav-link" title="Inicio"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M6 20V9l6-5 6 5v11"/><path d="M9 20v-6h6v6"/></svg></span><span class="nav-label">Inicio</span></a>
                 <a href="{% url 'farmacia' %}" class="nav-link is-active" aria-current="page" title="Farmacia"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m8 5 11 11a3 3 0 0 1-4 4L4 9a3 3 0 0 1 4-4Z"/><path d="m8 13 5-5"/></svg></span><span class="nav-label">Farmacia</span></a>
-                <a href="{% url 'enfermeria_principal' %}" class="nav-link" title="Enfermería"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/><path d="M18 6h4"/><path d="M20 4v4"/></svg></span><span class="nav-label">Enfermería</span></a>
+                {% if ui.mostrar_enfermeria %}<a href="{% url 'enfermeria_principal' %}" class="nav-link" title="Enfermería"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/><path d="M18 6h4"/><path d="M20 4v4"/></svg></span><span class="nav-label">Enfermería</span></a>{% endif %}
                 {% if user.is_superuser %}
                     <span class="nav-section-label nav-section-secondary">Administración</span>
                     {% if user.is_superuser %}<a href="{% url 'admin:index' %}" class="nav-link" title="Administración TI"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2"/><path d="M17 8h4"/><path d="M19 6v4"/></svg></span><span class="nav-label">Administración TI</span></a>{% endif %}
@@ -300,16 +300,26 @@
                             </div>
 
                             <div class="med-lote">
-                                <label>Lote sugerido (FEFO)</label>
-                                <select name="lote_id_{{ item.item.id }}" class="form-control lote-select-modal" {% if not item.lotes %}disabled{% endif %}>
-                                    {% for lote in item.lotes %}
-                                    <option value="{{ lote.id }}" {% if forloop.first %}selected{% endif %}>
-                                        {{ lote.lote_codigo|default:lote.id }} | Cad: {{ lote.fecha_caducidad|date:"d/m/Y" }} | Stock: {{ lote.existencia }}
-                                    </option>
-                                    {% empty %}
-                                    <option value="">Sin lotes disponibles</option>
-                                    {% endfor %}
-                                </select>
+                                <label>Lotes y cantidades a surtir</label>
+                                <div class="asignaciones-lotes" data-medicamento="{{ item.item.medicamento.descripcion }}">
+                                    <div class="asignacion-lote">
+                                        <select name="lote_id_{{ item.item.id }}" class="form-control lote-select-modal" {% if not item.lotes %}disabled{% endif %} required>
+                                            {% for lote in item.lotes %}
+                                            <option value="{{ lote.id }}" data-existencia="{{ lote.existencia }}" {% if forloop.first %}selected{% endif %}>
+                                                {{ lote.lote_codigo|default:lote.id }} | Cad: {{ lote.fecha_caducidad|date:"d/m/Y" }} | Stock: {{ lote.existencia }}
+                                            </option>
+                                            {% empty %}
+                                            <option value="">Sin lotes disponibles</option>
+                                            {% endfor %}
+                                        </select>
+                                        <input type="number" name="cantidad_lote_{{ item.item.id }}" class="cantidad-lote-input" min="1" value="0" required {% if not item.lotes %}disabled{% endif %} aria-label="Cantidad del lote">
+                                        <button type="button" class="btn-quitar-lote" title="Quitar lote" aria-label="Quitar lote">&times;</button>
+                                    </div>
+                                </div>
+                                <div class="estado-asignacion-lotes" aria-live="polite"></div>
+                                <button type="button" class="btn btn-outline-secondary btn-agregar-lote" {% if not item.lotes %}disabled{% endif %}>
+                                    <i class="fas fa-plus"></i> Agregar lote
+                                </button>
                             </div>
 
                             <div class="med-cantidad">
@@ -337,8 +347,9 @@
                     <div class="resumen-surtido">
                         <h4><i class="fas fa-info-circle"></i> Información Importante</h4>
                         <ul>
-                            <li>Se aplicará método <strong>FEFO</strong> (First Expired, First Out)</li>
-                            <li>Se descontará automáticamente de los lotes con fecha de caducidad más próxima</li>
+                            <li>Los lotes están ordenados por caducidad para facilitar el método <strong>FEFO</strong> (primero en caducar, primero en salir)</li>
+                            <li>Agregue los lotes necesarios; las cantidades seleccionadas deben sumar exactamente la cantidad a surtir</li>
+                            <li>El comprobante conservará el detalle de cada lote utilizado</li>
                             <li>El inventario general se actualizará inmediatamente</li>
                             <li>Se generará un PDF con la información del surtido</li>
                         </ul>
@@ -365,6 +376,7 @@
         };
         window.COLECTIVOS_LISTA_URL = window.COLECTIVOS_FARMACIA_CONFIG.listaUrl;
     </script>
+    <script src="{% static 'farmacia/js/ux_feedback.js' %}"></script>
     <script src="{% static 'enfermeria/js/colectivos.js' %}"></script>
     <script src="{% static 'farmacia/js/colectivos_farmacia.js' %}"></script>
 

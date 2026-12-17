@@ -420,20 +420,6 @@ body {
     color: #495057;
 }
 
-.btn-editar-cpm {
-    background: none;
-    border: none;
-    color: var(--color-primary);
-    cursor: pointer;
-    padding: 0.3rem;
-    border-radius: 4px;
-    transition: var(--transition);
-}
-
-.btn-editar-cpm:hover {
-    background: rgba(117, 0, 0, 0.1);
-}
-
 /* ===== ESTADO BADGE ===== */
 .estado-badge {
     display: flex;

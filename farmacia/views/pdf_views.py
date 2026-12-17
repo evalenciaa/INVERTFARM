@@ -129,7 +129,7 @@ def generar_reporte_pdf(request):
             splitByRow=1,
         )
         tabla.setStyle(TableStyle([
-            ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#4472C4')),
+            ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#10493E')),
             ('TEXTCOLOR', (0,0), (-1,0), colors.whitesmoke),
             ('ALIGN', (0,0), (-1,-1), 'CENTER'),
             ('ALIGN', (0,1), (0,-1), 'LEFT'),
@@ -137,8 +137,8 @@ def generar_reporte_pdf(request):
             ('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold'),
             ('FONTSIZE', (0,0), (-1,0), 9),
             ('BOTTOMPADDING', (0,0), (-1,0), 6),
-            ('BACKGROUND', (4,-1), (-1,-1), colors.HexColor('#70AD47')),
-            ('TEXTCOLOR', (4,-1), (-1,-1), colors.whitesmoke),
+            ('BACKGROUND', (4,-1), (-1,-1), colors.HexColor('#D1FAE5')),
+            ('TEXTCOLOR', (4,-1), (-1,-1), colors.HexColor('#10493E')),
             ('FONTNAME', (4,-1), (-1,-1), 'Helvetica-Bold'),
             ('GRID', (0,0), (-1,-1), 0.5, colors.lightgrey),
             ('FONTSIZE', (0,1), (-1,-2), 8),
@@ -207,7 +207,8 @@ def generar_reporte_excel(request):
         ws.merge_cells('A3:F3')
         title_cell = ws['A3']
         title_cell.value = "REPORTE DE ENTRADA DE MEDICAMENTOS"
-        title_cell.font = Font(bold=True, size=14)
+        title_cell.font = Font(bold=True, size=14, color="FFFFFF")
+        title_cell.fill = PatternFill(start_color="10493E", fill_type="solid")
         title_cell.alignment = Alignment(horizontal='center')
 
         header_data = [
@@ -231,7 +232,7 @@ def generar_reporte_excel(request):
         for col in range(1, 7):
             cell = ws.cell(row=start_row, column=col)
             cell.font = Font(bold=True, color="FFFFFF")
-            cell.fill = PatternFill(start_color="70AD47", fill_type="solid")
+            cell.fill = PatternFill(start_color="10493E", fill_type="solid")
             cell.alignment = Alignment(horizontal='center', vertical='center')
             cell.border = thin_border
 
@@ -257,10 +258,16 @@ def generar_reporte_excel(request):
         total_row = ws.max_row + 1
         ws.merge_cells(f'A{total_row}:E{total_row}')
         ws[f'A{total_row}'] = "TOTAL GENERAL:"
-        ws[f'A{total_row}'].font = Font(bold=True)
+        ws[f'A{total_row}'].font = Font(bold=True, color="10493E")
+        ws[f'A{total_row}'].fill = PatternFill(start_color="D1FAE5", fill_type="solid")
+        ws[f'A{total_row}'].border = thin_border
         ws[f'F{total_row}'] = float(data.get('total', 0))
-        ws[f'F{total_row}'].font = Font(bold=True)
+        ws[f'F{total_row}'].font = Font(bold=True, color="10493E")
+        ws[f'F{total_row}'].fill = PatternFill(start_color="D1FAE5", fill_type="solid")
+        ws[f'F{total_row}'].border = thin_border
         ws[f'F{total_row}'].number_format = '"$"#,##0.00'
+        ws.freeze_panes = f'A{start_row + 1}'
+        ws.auto_filter.ref = f'A{start_row}:F{total_row - 1}'
 
         firma_row = total_row + 3
         firmas = [('B', "RECIBIDO POR:"), ('D', "AUTORIZADO POR:"), ('F', "ENTREGADO POR:")]

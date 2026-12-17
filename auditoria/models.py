@@ -14,23 +14,14 @@ class Bitacora(models.Model):
     )
 
     # ¿Quién?
-    usuario = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL, # Si borran al usuario, el log queda (vital para auditoría)
-        null=True,
-        related_name='logs_auditoria'
-    )
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='logs_auditoria')
     usuario_texto = models.CharField(max_length=150, help_text="Respaldo del nombre por si se borra el usuario")
-
     # ¿Qué hizo?
     accion = models.CharField(max_length=20, choices=ACCIONES)
     modelo_afectado = models.CharField(max_length=100, help_text="Ej: Medicamento, Colectivo")
     id_objeto = models.CharField(max_length=50, null=True, blank=True, help_text="ID del registro afectado")
-    
-    # ¿Qué cambió? (La carnita del asunto)
+    # ¿Qué cambió?
     detalles = models.JSONField(default=dict, blank=True, null=True) 
-    # Aquí guardaremos: {'campo': 'stock', 'antes': 50, 'despues': 40}
-
     # ¿Desde dónde y cuándo?
     ip_address = models.GenericIPAddressField(null=True, blank=True)
     correlacion_id = models.CharField(max_length=32, blank=True, db_index=True)

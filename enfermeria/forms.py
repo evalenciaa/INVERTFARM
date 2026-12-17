@@ -1,5 +1,7 @@
 from django import forms
-from .models import Colectivo, ColectivoMedicamento
+from django.db import models
+
+from .models import Colectivo, ColectivoMedicamento, Servicio
 from farmacia.models import Medicamento, Paciente
 
 class ColectivoForm(forms.ModelForm):
@@ -60,27 +62,15 @@ class ColectivoForm(forms.ModelForm):
         self.fields['paciente'].queryset = Paciente.objects.all().order_by('nombre_completo')
         self.fields['paciente'].empty_label = "Seleccione un paciente..."
         
-        # Crear opciones de servicio como choices
-        servicios_opciones = [
-            ('', 'Seleccione un servicio...'),
-            ('Urgencias', 'Urgencias'),
-            ('Hospitalización Piso 1', 'Hospitalización Piso 1'),
-            ('Hospitalización Piso 2', 'Hospitalización Piso 2'),
-            ('Hospitalización Piso 3', 'Hospitalización Piso 3'),
-            ('UCI Adultos', 'UCI Adultos'),
-            ('UCI Pediátrica', 'UCI Pediátrica'),
-            ('UCI Neonatal', 'UCI Neonatal'),
-            ('Quirófano', 'Quirófano'),
-            ('Labor y Parto', 'Labor y Parto'),
-            ('Tococirugía', 'Tococirugía'),
-            ('Sala de Choque', 'Sala de Choque'),
-            ('Consulta Externa', 'Consulta Externa'),
-        ]
-        
-        self.fields['servicio'].widget = forms.Select(
-            choices=servicios_opciones,
-            attrs={'class': 'form-control', 'id': 'servicio'}
-        )
+        servicios = Servicio.objects.filter(activo=True)
+        # Permite conservar el servicio inactivo de un colectivo histórico si
+        # el formulario se abre para consulta o edición.
+        if self.instance and self.instance.servicio_id:
+            servicios = Servicio.objects.filter(
+                models.Q(activo=True) | models.Q(pk=self.instance.servicio_id)
+            )
+        self.fields['servicio'].queryset = servicios.order_by('orden', 'nombre')
+        self.fields['servicio'].empty_label = 'Seleccione un servicio...'
         
         # Hacer campos opcionales por defecto (se validarán según el tipo)
         self.fields['paciente'].required = False

@@ -1,4 +1,3 @@
-from celery import shared_task
 from django.conf import settings
 from django.core.mail import send_mail
 from django.db.models import F, IntegerField, Sum, Value
@@ -8,22 +7,12 @@ from django.utils import timezone
 from .models import Lote
 
 
-@shared_task(
-    name='farmacia.tasks.enviar_alerta_stock_lote',
-    autoretry_for=(Exception,),
-    retry_backoff=True,
-    max_retries=3,
-)
-def enviar_alerta_stock_lote(lote_id, cpm_real, existencia_total=None):
-    from .models import enviar_alerta_stock
-
-    lote = Lote.objects.select_related('medicamento', 'presentacion').get(pk=lote_id)
-    enviar_alerta_stock(lote, cpm_real, existencia_total)
-    return f'Alerta enviada para el lote {lote_id}'
-
-
-@shared_task(name='farmacia.tasks.verificar_alertas_cpm')
 def verificar_alertas_cpm():
+    """Recalcula CPM y envía el resumen diario al único correo de farmacia.
+
+    Se invoca desde el comando de Django para que Windows Task Scheduler no
+    dependa de Redis ni de procesos Celery residentes.
+    """
     from .cpm import actualizar_todos_los_cpm
 
     # La alerta siempre parte del consumo real de los últimos tres meses.
@@ -66,15 +55,15 @@ def verificar_alertas_cpm():
             f"{alerta['porcentaje']}%\n\n"
         )
 
-    destinatarios = getattr(settings, 'ALERTAS_STOCK_DESTINATARIOS', [])
-    if not destinatarios:
-        return f'Alertas detectadas sin destinatarios configurados: {len(alertas)}'
+    destinatario = getattr(settings, 'CORREO_FARMACIA', '').strip()
+    if not destinatario:
+        return f'Alertas detectadas sin correo de farmacia configurado: {len(alertas)}'
 
     send_mail(
         f"Alertas de Stock Bajo - {timezone.now().strftime('%d/%m/%Y')}",
         mensaje,
         settings.DEFAULT_FROM_EMAIL,
-        destinatarios,
+        [destinatario],
         fail_silently=False,
     )
     return f'Alertas enviadas: {len(alertas)}'

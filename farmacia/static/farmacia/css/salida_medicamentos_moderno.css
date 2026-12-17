@@ -127,3 +127,4 @@ body.salida-page-shell {
     .salida-page-shell .tipo-selector { flex-direction: column; }
     .salida-page-shell .btn { width: 100%; }
 }
+.salida-page-shell label.required::after { content: " *"; color: #b84343; }

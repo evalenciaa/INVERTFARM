@@ -26,14 +26,14 @@
                     <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M6 20V9l6-5 6 5v11"/><path d="M9 20v-6h6v6"/></svg></span>
                     <span class="nav-label">Inicio</span>
                 </a>
-                <a href="{% url 'farmacia' %}" class="nav-link is-active" aria-current="page" title="Farmacia">
+                <a href="{% if solo_lectura %}{% url 'inv_gene_f' %}{% else %}{% url 'farmacia' %}{% endif %}" class="nav-link is-active" aria-current="page" title="{% if solo_lectura %}Inventario general{% else %}Farmacia{% endif %}">
                     <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m8 5 11 11a3 3 0 0 1-4 4L4 9a3 3 0 0 1 4-4Z"/><path d="m8 13 5-5"/></svg></span>
-                    <span class="nav-label">Farmacia</span>
+                    <span class="nav-label">{% if solo_lectura %}Inventario general{% else %}Farmacia{% endif %}</span>
                 </a>
-                <a href="{% url 'enfermeria_principal' %}" class="nav-link" title="Enfermería">
+                {% if ui.mostrar_enfermeria %}<a href="{% url 'enfermeria_principal' %}" class="nav-link" title="Enfermería">
                     <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/><path d="M18 6h4"/><path d="M20 4v4"/></svg></span>
                     <span class="nav-label">Enfermería</span>
-                </a>
+                </a>{% endif %}
                 {% if user.is_superuser %}
                 <span class="nav-section-label nav-section-secondary">Administración</span>
                 {% if user.is_superuser %}
@@ -67,11 +67,11 @@
                     <div class="module-header-copy">
                         <span class="module-eyebrow">Farmacia / Existencias</span>
                         <h1>Inventario General de Medicamentos</h1>
-                        <p>Consulta, filtra y administra las existencias consolidadas del hospital.</p>
+                        <p>{% if solo_lectura %}Consulta y filtra las existencias consolidadas del hospital.{% else %}Consulta, filtra y administra las existencias consolidadas del hospital.{% endif %}</p>
                     </div>
                     <div class="header-actions">
-                        <a href="{% url 'farmacia' %}" class="header-secondary"><i class="fas fa-arrow-left"></i> Volver a Farmacia</a>
-                        <a href="{% url 'farmacia_g' %}" class="btn-lotes"><i class="fas fa-barcode"></i> Ver Inventario por Lotes</a>
+                        <a href="{% if solo_lectura %}{% url 'principal' %}{% else %}{% url 'farmacia' %}{% endif %}" class="header-secondary"><i class="fas fa-arrow-left"></i> {% if solo_lectura %}Volver al Inicio{% else %}Volver a Farmacia{% endif %}</a>
+                        {% if not solo_lectura %}<a href="{% url 'farmacia_g' %}" class="btn-lotes"><i class="fas fa-barcode"></i> Ver Inventario por Lotes</a>{% endif %}
                     </div>
                 </header>
         <!-- Sección de Estadísticas -->
@@ -87,7 +87,7 @@
                     </div>
                 </div>
 
-                <div class="stat-card stat-success">
+                {% if mostrar_indicadores_farmacia %}<div class="stat-card stat-success">
                     <div class="stat-icon">
                         <i class="fas fa-check-circle"></i>
                     </div>
@@ -125,7 +125,7 @@
                         <span class="stat-label">Con excedente</span>
                         <span class="stat-value">{{ excedentes }}</span>
                     </div>
-                </div>
+                </div>{% endif %}
             </div>
         </section>
 
@@ -146,6 +146,7 @@
                                 type="text" 
                                 id="filtro-clave" 
                                 class="form-control" 
+                                value="{{ filtro_clave }}"
                                 placeholder="Buscar por clave..."
                             >
                             <div id="resultados-clave" class="resultados-busqueda"></div>
@@ -160,24 +161,25 @@
                                 type="text" 
                                 id="filtro-descripcion" 
                                 class="form-control" 
+                                value="{{ filtro_descripcion }}"
                                 placeholder="Buscar medicamento..."
                             >
                             <div id="resultados-descripcion" class="resultados-busqueda"></div>
                         </div>
 
-                        <!-- Filtro por Estado -->
+                        {% if mostrar_indicadores_farmacia %}<!-- Filtro por Estado -->
                         <div class="filtro-columna">
                             <label for="filtro-estado">
                                 <i class="fas fa-chart-line"></i> Estado Stock
                             </label>
                             <select id="filtro-estado" class="form-control">
                                 <option value="">Todos</option>
-                                <option value="excedente">Excedente (&gt; stock máximo)</option>
-                                <option value="adecuado">Adecuado (CPM a stock máximo)</option>
-                                <option value="bajo">Bajo (&lt; CPM)</option>
-                                <option value="desabasto">Desabasto (sin existencia)</option>
+                                <option value="excedente" {% if filtro_estado == 'excedente' %}selected{% endif %}>Excedente (&gt; stock máximo)</option>
+                                <option value="adecuado" {% if filtro_estado == 'adecuado' %}selected{% endif %}>Adecuado (CPM a stock máximo)</option>
+                                <option value="bajo" {% if filtro_estado == 'bajo' %}selected{% endif %}>Bajo (&lt; CPM)</option>
+                                <option value="desabasto" {% if filtro_estado == 'desabasto' %}selected{% endif %}>Desabasto (sin existencia)</option>
                             </select>
-                        </div>
+                        </div>{% endif %}
 
                         <!-- Botones de Acción -->
                         <div class="filtro-acciones">
@@ -187,9 +189,9 @@
                             <button class="btn btn-secondary" onclick="limpiarFiltros()">
                                 <i class="fas fa-eraser"></i> Limpiar
                             </button>
-                            <button class="btn btn-success" onclick="exportarInventarioGeneral()">
+                            {% if puede_exportar_inventario %}<button class="btn btn-success" onclick="exportarInventarioGeneral()">
                                 <i class="fas fa-download"></i> Exportar
-                            </button>
+                            </button>{% endif %}
                         </div>
                     </div>
                 </div>
@@ -202,34 +204,36 @@
                 <div class="table-header">
                     <h3><i class="fas fa-table"></i> Listado de Medicamentos</h3>
                     <span class="table-count" id="count-visible">
-                        Mostrando <strong>{{ total_medicamentos }}</strong> medicamentos
+                        Mostrando <strong>{{ inventario|length }}</strong> de <strong>{{ total_medicamentos }}</strong> medicamentos
                     </span>
                 </div>
                 <!-- Tabla de Medicamentos -->
                 <div class="table-container">
-                    <table class="tabla-medicamentos">
+                    <table class="tabla-medicamentos" id="tabla-inventario-general">
                         <thead>
                             <tr>
                                 <th><i class="fas fa-key"></i> Clave</th>
                                 <th><i class="fas fa-file-medical"></i> Descripción</th>
                                 <th><i class="fas fa-cubes"></i> Existencia Total</th>
-                                <th><i class="fas fa-chart-line"></i> CPM</th>
-                                <th><i class="fas fa-percentage"></i> Estado</th>
-                                <th><i class="fas fa-cogs"></i> Acciones</th>
+                                {% if mostrar_indicadores_farmacia %}<th><i class="fas fa-chart-line"></i> CPM</th>
+                                <th><i class="fas fa-percentage"></i> Estado</th>{% endif %}
+                                {% if puede_eliminar_medicamento %}<th><i class="fas fa-cogs"></i> Acciones</th>{% endif %}
                             </tr>
                         </thead>
-                        <tbody>
+                        <tbody id="filas-inventario-general">
                             {% if inventario %}
                                 {% for item in inventario %}
                                 <tr data-medicamento-id="{{ item.medicamento__id }}"
                                     data-clave="{{ item.medicamento__clave }}"
                                     data-descripcion="{{ item.medicamento__descripcion }}"
                                     data-existencia="{{ item.existencia_total }}"
+                                    {% if mostrar_indicadores_farmacia %}
                                     data-cpm="{{ item.cpm_medicamento }}"
                                     data-stock-maximo="{{ item.stock_maximo }}"
                                     data-excedente="{{ item.excedente }}"
                                     data-porcentaje="{{ item.porcentaje }}"
-                                    data-estado="{{ item.estado }}">
+                                    data-estado="{{ item.estado }}"
+                                    {% endif %}>
                                     
                                     <!-- Clave -->
                                     <td class="clave-cell">{{ item.medicamento__clave }}</td>
@@ -239,28 +243,22 @@
                                     
                                     <!-- Existencia Total -->
                                     <td class="existencia-cell">
-                                        <span class="badge-existencia 
+                                        <span class="badge-existencia{% if mostrar_indicadores_farmacia %}
                                             {% if item.estado == 'desabasto' %}badge-critico
                                             {% elif item.estado == 'bajo' %}badge-bajo
                                             {% elif item.estado == 'excedente' %}badge-excedente
                                             {% else %}badge-adecuado
-                                            {% endif %}">
+                                            {% endif %}{% endif %}">
                                             {{ item.existencia_total }}
                                         </span>
                                     </td>
                                     
-                                    <!-- CPM -->
+                                    {% if mostrar_indicadores_farmacia %}<!-- CPM -->
                                     <td class="cpm-cell">
-                                        <input type="number" 
-                                            name="cpm_{{ item.medicamento__id }}"
-                                            value="{{ item.cpm_medicamento }}"
-                                            class="cpm-input"
-                                            data-medicamento-id="{{ item.medicamento__id }}"
-                                            min="0"
-                                            step="1">
-                                    </td>
+                                        {{ item.cpm_medicamento }}
+                                    </td>{% endif %}
                                     
-                                    <!-- Estado relativo al CPM y al stock máximo -->
+                                    {% if mostrar_indicadores_farmacia %}<!-- Estado relativo al CPM y al stock máximo -->
                                     <td class="estado-cell">
                                         {% if item.estado == 'desabasto' %}
                                             <span class="badge badge-critico">
@@ -295,28 +293,23 @@
                                                 </span>
                                             </span>
                                         {% endif %}
-                                    </td>
+                                    </td>{% endif %}
                                     
                                     <!-- Acciones -->
-                                    <td class="acciones-cell">
+                                    {% if puede_eliminar_medicamento %}<td class="acciones-cell">
                                         <div class="action-buttons">
-                                            <button class="btn-action btn-edit"
-                                                    onclick="editarMedicamento('{{ item.medicamento__id }}', '{{ item.medicamento__clave }}', '{{ item.medicamento__descripcion }}', {{ item.cpm_medicamento }})"
-                                                    title="Editar CPM">
-                                                <i class="fas fa-edit"></i>
-                                            </button>
                                             <button class="btn-action btn-delete"
                                                     onclick="confirmarEliminacionMedicamento('{{ item.medicamento__id }}', '{{ item.medicamento__descripcion }}')"
                                                     title="Eliminar medicamento">
                                                 <i class="fas fa-trash-alt"></i>
                                             </button>
                                         </div>
-                                    </td>
+                                    </td>{% endif %}
                                 </tr>
                                 {% endfor %}
                             {% else %}
                                 <tr>
-                                    <td colspan="6" class="empty-state">
+                                    <td colspan="{{ columnas_inventario_general }}" class="empty-state">
                                         <i class="fas fa-inbox"></i>
                                         <p>No se encontraron medicamentos en inventario</p>
                                     </td>
@@ -325,13 +318,26 @@
                         </tbody>
                     </table>
                 </div>
+                {% if pagina_inventario.has_next %}
+                <div class="carga-progresiva" id="carga-inventario-general"
+                     data-url="{% url 'inventario_general_pagina' %}"
+                     data-page="{{ pagina_inventario.next_page_number }}"
+                     data-target="filas-inventario-general"
+                     data-count-target="count-visible"
+                     data-row-selector="tr[data-medicamento-id]"
+                     data-nombre="medicamentos"
+                     data-query="{{ filtros_query }}"
+                     data-total="{{ total_medicamentos }}">
+                    Cargando más medicamentos…
+                </div>
+                {% endif %}
             </div>
         </section>
             </main>
         </div>
     </div>
 
-    <!-- Modal de exportación -->
+    {% if puede_exportar_inventario %}<!-- Modal de exportación -->
     <div id="modal-exportar" class="modal" style="display: none;"
          data-excel-url="{% url 'exportar_inventario_general_excel' %}"
          data-pdf-url="{% url 'exportar_inventario_general_pdf' %}"
@@ -364,46 +370,10 @@
             </div>
         </div>
     </div>
+    {% endif %}
 
 
-<!-- Modal Editar CPM -->
-<div id="modal-editar-cpm" class="modal" style="display: none;">
-    <div class="modal-content modal-editar">
-        <div class="modal-header">
-            <h3><i class="fas fa-edit"></i> Editar CPM</h3>
-            <button class="btn-close" onclick="cerrarModalEditarCPM()">
-                <i class="fas fa-times"></i>
-            </button>
-        </div>
-        <div class="modal-body">
-            <div class="form-group">
-                <label>Medicamento:</label>
-                <p id="edit-medicamento-nombre" class="readonly-field"></p>
-            </div>
-            <div class="form-group">
-                <label for="edit-cpm-input">CPM (Consumo Promedio Mensual):</label>
-                <input type="number" 
-                       id="edit-cpm-input" 
-                       class="form-control" 
-                       min="0" 
-                       step="1"
-                       placeholder="Ingrese CPM">
-                <small class="form-text">Cantidad de unidades consumidas por mes</small>
-            </div>
-            <input type="hidden" id="edit-medicamento-id">
-        </div>
-        <div class="modal-footer">
-            <button class="btn btn-secondary" onclick="cerrarModalEditarCPM()">
-                <i class="fas fa-times"></i> Cancelar
-            </button>
-            <button class="btn btn-primary" onclick="guardarCPM()">
-                <i class="fas fa-save"></i> Guardar
-            </button>
-        </div>
-    </div>
-</div>
-
-<!-- Modal Confirmar Eliminación -->
+{% if puede_eliminar_medicamento %}<!-- Modal Confirmar Eliminación -->
 <div id="modal-eliminar" class="modal" style="display: none;">
     <div class="modal-content modal-eliminar">
         <div class="modal-header">
@@ -432,10 +402,10 @@
         </div>
     </div>
 </div>
+{% endif %}
 
 <!-- Overlays -->
 <div id="modal-overlay-lotes" style="display: none;" onclick="cerrarModalLotes()"></div>
-<div id="modal-overlay-editar" style="display: none;" onclick="cerrarModalEditarCPM()"></div>
 <div id="modal-overlay-eliminar" style="display: none;" onclick="cerrarModalEliminar()"></div>
 <div id="modal-overlay-exportar" style="display: none;" onclick="cerrarModalExportar()"></div>
 
@@ -444,7 +414,9 @@
 
     <!-- Scripts -->
     <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
-    <script src="{% static 'farmacia/js/inv_gene_f.js' %}"></script>
+    <script src="{% static 'farmacia/js/ux_feedback.js' %}"></script>
+    <script src="{% static 'farmacia/js/inv_gene_f.js' %}?v=20261013-6"></script>
+    <script src="{% static 'farmacia/js/carga_progresiva_inventario.js' %}"></script>
     
     <script>
         // Calcular estadísticas al cargar

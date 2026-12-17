@@ -8,11 +8,11 @@ django-axes==8.1.0
 cryptography==46.0.5
 PyJWT==2.10.1
 
-# ===== BASE DE DATOS =====
+# ===== BASE DE DATOS (MySQL) =====
 PyMySQL==1.1.1
-# psycopg2-binary==2.9.9  # Descomentar cuando migres a PostgreSQL
+# psycopg2-binary==2.9.9  # Descomentar solo si se migra a PostgreSQL
 
-# ===== BACKUPS =====
+# ===== RESPALDOS =====
 django-dbbackup==5.1.2
 
 # ===== PROCESAMIENTO DE DATOS =====
@@ -22,11 +22,11 @@ openpyxl==3.1.2
 xlsxwriter==3.2.9
 et_xmlfile==2.0.0
 
-# ===== REPORTES Y PDFs =====
+# ===== REPORTES, PDFs E IMÁGENES =====
 reportlab==4.4.3
 pillow==11.3.0
 
-# ===== TAREAS ASINCRONAS (Celery) =====
+# ===== TAREAS ASÍNCRONAS (Celery) =====
 celery==5.5.3
 amqp==5.3.1
 billiard==4.2.1
@@ -37,15 +37,16 @@ vine==5.1.0
 python-dotenv==1.2.1
 python-dateutil==2.9.0.post0
 pytz==2025.2
+tzdata==2025.2
 
-# ===== SERVIDOR PRODUCCION =====
-gunicorn==23.0.0
+# ===== SERVIDOR DE PRODUCCIÓN (Windows / Estáticos) =====
+# Para Windows Server se recomienda Waitress o IIS/FastCGI.
+# waitress==3.0.2
 whitenoise==6.9.0
 
 # ===== DEPENDENCIAS AUXILIARES =====
 asgiref==3.9.1
 sqlparse==0.5.3
-tzdata==2025.2
 packaging==25.0
 six==1.17.0
 colorama==0.4.6

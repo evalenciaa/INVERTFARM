@@ -5,7 +5,6 @@ Vistas para la farmacia que gestiona los colectivos de enfermería.
 import os
 import traceback
 from datetime import date
-from decimal import Decimal
 from html import escape
 from io import BytesIO
 
@@ -22,7 +21,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required, permission_required
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Sum, Q
+from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import render, get_object_or_404, redirect
 from django.utils import timezone
@@ -32,7 +31,7 @@ from django.views.decorators.http import require_http_methods
 from enfermeria.models import Colectivo, ColectivoMedicamento
 from farmacia.decorators import group_required
 from farmacia.models import Lote, Receta, Paciente, RecetaMedicamento
-from farmacia.services import surtir_fefo
+from farmacia.services import descontar_lotes, surtir_fefo
 from farmacia.views.inventario_views import truncar_texto
 
 
@@ -69,7 +68,7 @@ def lista_colectivos_farmacia(request, antibioticos=False):
     """Vista de lista de colectivos para farmacia"""
     colectivos_base = colectivos_por_modulo(antibioticos)
     colectivos = colectivos_base.select_related(
-        'paciente', 'enfermero_solicitante', 'farmaceutico_asignado'
+        'paciente', 'servicio', 'enfermero_solicitante', 'farmaceutico_asignado'
     ).order_by('-fecha_solicitud')
     
     estado_filtro = request.GET.get('estado', '')
@@ -82,7 +81,7 @@ def lista_colectivos_farmacia(request, antibioticos=False):
         colectivos = colectivos.filter(
             Q(folio__icontains=busqueda) |
             Q(paciente__nombre_completo__icontains=busqueda) |
-            Q(numero_cama__icontains=busqueda) | Q(servicio__icontains=busqueda) |
+            Q(numero_cama__icontains=busqueda) | Q(servicio__nombre__icontains=busqueda) |
             Q(enfermero_solicitante__username__icontains=busqueda)
         )
     
@@ -124,7 +123,7 @@ def detalle_colectivo_farmacia(request, colectivo_id, antibioticos=False):
     """Vista de detalle de un colectivo para farmacia"""
     colectivo = get_object_or_404(
         colectivos_por_modulo(antibioticos).select_related(
-            'paciente', 'enfermero_solicitante'
+            'paciente', 'servicio', 'enfermero_solicitante'
         ),
         id=colectivo_id
     )
@@ -138,14 +137,13 @@ def detalle_colectivo_farmacia(request, colectivo_id, antibioticos=False):
     medicamentos_con_stock = []
 
     for item in medicamentos:
-        lotes_disponibles = (
+        lotes_disponibles = list(
             Lote.objects
             .filter(medicamento=item.medicamento, existencia__gt=0)
-            .order_by('fecha_caducidad')
+            .order_by('fecha_caducidad', 'id')
         )
 
-        stock_total = lotes_disponibles.aggregate(total=Sum('existencia'))['total'] or 0
-
+        stock_total = sum(lote.existencia for lote in lotes_disponibles)
         medicamentos_con_stock.append({
             'item': item,
             'stock_disponible': stock_total,
@@ -211,6 +209,63 @@ def responder_colectivo_antibioticos(request, colectivo_id):
     return responder_colectivo(request, colectivo_id, antibioticos=True)
 
 
+def _leer_asignaciones_lotes(post_data, medicamento, cantidad_surtida):
+    """Lee y valida los lotes seleccionados para un medicamento del colectivo.
+
+    Devuelve ``None`` cuando la petición proviene del flujo anterior, sin
+    selección por lote; esto conserva compatibilidad y permite aplicar FEFO.
+    """
+    lote_ids = [
+        lote_id.strip()
+        for lote_id in post_data.getlist(f'lote_id_{medicamento.id}')
+        if lote_id.strip()
+    ]
+    cantidades_texto = post_data.getlist(f'cantidad_lote_{medicamento.id}')
+
+    if not lote_ids:
+        return None
+    # Peticiones anteriores incluían un único ``lote_id`` pero no el campo de
+    # cantidad por lote. Se procesan con el FEFO heredado para no romperlas.
+    if len(lote_ids) == 1 and not cantidades_texto:
+        return None
+    if len(lote_ids) != len(cantidades_texto):
+        raise ValueError(
+            f'Indique una cantidad para cada lote de {medicamento.medicamento.descripcion}.'
+        )
+    if len(set(lote_ids)) != len(lote_ids):
+        raise ValueError(
+            f'El lote no puede repetirse para {medicamento.medicamento.descripcion}.'
+        )
+
+    asignaciones = []
+    for lote_id, cantidad_texto in zip(lote_ids, cantidades_texto):
+        try:
+            cantidad = int(cantidad_texto)
+        except (TypeError, ValueError) as exc:
+            raise ValueError('Las cantidades por lote deben ser números enteros.') from exc
+        if cantidad <= 0:
+            raise ValueError('Las cantidades por lote deben ser mayores que cero.')
+        asignaciones.append({'lote_id': lote_id, 'cantidad': cantidad})
+
+    if sum(asignacion['cantidad'] for asignacion in asignaciones) != cantidad_surtida:
+        raise ValueError(
+            f'La suma de lotes para {medicamento.medicamento.descripcion} debe ser '
+            f'exactamente {cantidad_surtida}.'
+        )
+
+    lotes = {
+        str(lote.id): lote
+        for lote in Lote.objects.filter(id__in=lote_ids)
+    }
+    if len(lotes) != len(lote_ids):
+        raise ValueError('Uno de los lotes seleccionados ya no existe.')
+    if any(lotes[asignacion['lote_id']].medicamento_id != medicamento.medicamento_id
+           for asignacion in asignaciones):
+        raise ValueError('Todos los lotes seleccionados deben corresponder al medicamento.')
+
+    return asignaciones
+
+
 @never_cache
 @login_required(login_url='login')
 @require_http_methods(['POST'])
@@ -257,6 +312,26 @@ def completar_colectivo(request, colectivo_id, antibioticos=False):
                     medicamento.disponible = True
                 medicamento.save()
             
+            asignaciones_por_medicamento = {}
+            cantidades_por_lote = {}
+            for medicamento in colectivo.medicamentos.all():
+                asignaciones = _leer_asignaciones_lotes(
+                    request.POST, medicamento, medicamento.cantidad_surtida
+                )
+                asignaciones_por_medicamento[medicamento.id] = asignaciones
+                if asignaciones:
+                    for asignacion in asignaciones:
+                        lote_id = asignacion['lote_id']
+                        cantidades_por_lote[lote_id] = (
+                            cantidades_por_lote.get(lote_id, 0) + asignacion['cantidad']
+                        )
+
+            # Bloquea y descuenta todos los lotes manualmente seleccionados en
+            # una misma operación, evitando sobreventa por concurrencia.
+            lotes_bloqueados = (
+                descontar_lotes(cantidades_por_lote) if cantidades_por_lote else {}
+            )
+
             receta = None
             if colectivo.tipo_colectivo == 'PACIENTE':
                 if not colectivo.paciente: raise ValueError('Debe tener paciente')
@@ -278,28 +353,38 @@ def completar_colectivo(request, colectivo_id, antibioticos=False):
                 )
 
             for medicamento in colectivo.medicamentos.all():
-                lote_elegido_id = request.POST.get(f'lote_id_{medicamento.id}')
-                lote_usado, precio_acumulado, _ = surtir_fefo(
-                    medicamento.medicamento_id,
-                    medicamento.cantidad_surtida,
-                    lote_elegido_id,
-                )
-
-                precio_unitario_promedio = (
-                    precio_acumulado / medicamento.cantidad_surtida
-                    if medicamento.cantidad_surtida > 0 else Decimal('0.00')
-                )
+                asignaciones = asignaciones_por_medicamento[medicamento.id]
+                if asignaciones is None:
+                    # Compatibilidad con solicitudes antiguas sin renglones de
+                    # lote: se conserva el surtido FEFO automático.
+                    _, _, asignaciones = surtir_fefo(
+                        medicamento.medicamento_id,
+                        medicamento.cantidad_surtida,
+                    )
+                else:
+                    asignaciones = [
+                        {
+                            'lote': lotes_bloqueados[asignacion['lote_id']],
+                            'cantidad': asignacion['cantidad'],
+                        }
+                        for asignacion in asignaciones
+                    ]
 
                 if receta:
-                    RecetaMedicamento.objects.create(
-                        receta=receta,
-                        medicamento=medicamento.medicamento,
-                        lote=lote_usado,
-                        cantidad_solicitada=medicamento.cantidad_solicitada,
-                        cantidad_surtida=medicamento.cantidad_surtida,
-                        precio_unitario=precio_unitario_promedio,
-                        precio_total=precio_acumulado
-                    )
+                    # Una línea por lote conserva la trazabilidad real del
+                    # surtido, también en el PDF y los reportes posteriores.
+                    for asignacion in asignaciones:
+                        lote = asignacion['lote']
+                        cantidad = asignacion['cantidad']
+                        RecetaMedicamento.objects.create(
+                            receta=receta,
+                            medicamento=medicamento.medicamento,
+                            lote=lote,
+                            cantidad_solicitada=cantidad,
+                            cantidad_surtida=cantidad,
+                            precio_unitario=lote.costo_unitario,
+                            precio_total=lote.costo_unitario * cantidad,
+                        )
 
             colectivo.estado = 'COMPLETADO'
             colectivo.fecha_completado = timezone.now()
@@ -332,7 +417,7 @@ def generar_pdf_colectivo(request, colectivo_id, antibioticos=False):
     """Genera PDF con la información del colectivo completado"""
     colectivo = get_object_or_404(
         colectivos_por_modulo(antibioticos).select_related(
-            'paciente', 'enfermero_solicitante', 'farmaceutico_asignado'
+            'paciente', 'servicio', 'enfermero_solicitante', 'farmaceutico_asignado'
         ),
         id=colectivo_id,
     )
@@ -366,7 +451,7 @@ def generar_pdf_colectivo(request, colectivo_id, antibioticos=False):
                 elements.append(Spacer(1, 0.2*inch))
             except: pass
         
-        title_style = ParagraphStyle('CustomTitle', parent=styles['Heading1'], fontSize=16, textColor=colors.HexColor('#750000'), spaceAfter=20, alignment=TA_CENTER)
+        title_style = ParagraphStyle('CustomTitle', parent=styles['Heading1'], fontSize=16, textColor=colors.HexColor('#10493E'), spaceAfter=20, alignment=TA_CENTER)
         titulo = 'Colectivo de Antibióticos' if antibioticos else 'COLECTIVO DE MEDICAMENTOS'
         elements.append(Paragraph(
             f"{escape(titulo)}<br/>{escape(colectivo.folio)}", title_style
@@ -428,9 +513,9 @@ def generar_pdf_colectivo(request, colectivo_id, antibioticos=False):
 
         info_table = Table(info_data_formateada, colWidths=[2*inch, 4.5*inch])
         info_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#750000')),
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#10493E')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-            ('BACKGROUND', (0, fila_seccion), (-1, fila_seccion), colors.HexColor('#750000')),
+            ('BACKGROUND', (0, fila_seccion), (-1, fila_seccion), colors.HexColor('#10493E')),
             ('TEXTCOLOR', (0, fila_seccion), (-1, fila_seccion), colors.whitesmoke),
             ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
             ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
@@ -499,7 +584,7 @@ def generar_pdf_colectivo(request, colectivo_id, antibioticos=False):
             hAlign='CENTER',
         )
         medicamentos_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#750000')),
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#10493E')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
             ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
             ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f0f0f0')]),

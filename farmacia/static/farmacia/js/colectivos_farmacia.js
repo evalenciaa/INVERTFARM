@@ -253,9 +253,138 @@ function cerrarModalSurtido() {
     }
 }
 
+// ===== ASIGNACIÓN MANUAL DE VARIOS LOTES =====
+function enteroPositivo(valor) {
+    const numero = parseInt(valor, 10);
+    return Number.isFinite(numero) && numero > 0 ? numero : 0;
+}
+
+function actualizarAsignacionLotes(contenedor, inicializar = false) {
+    const item = contenedor.closest('.medicamento-surtir-item');
+    const cantidadTotal = enteroPositivo(
+        item.querySelector('.cantidad-surtir-input')?.value
+    );
+    const filas = Array.from(contenedor.querySelectorAll('.asignacion-lote'));
+    const lotesSeleccionados = [];
+    let cantidadAsignada = 0;
+    let hayCantidadInvalida = false;
+
+    filas.forEach((fila, indice) => {
+        const select = fila.querySelector('.lote-select-modal');
+        const cantidad = fila.querySelector('.cantidad-lote-input');
+        const opcion = select.options[select.selectedIndex];
+        const disponible = enteroPositivo(opcion?.dataset.existencia);
+
+        cantidad.max = disponible || 0;
+        if (inicializar && indice === 0) {
+            cantidad.value = Math.min(cantidadTotal, disponible);
+        }
+
+        const valor = enteroPositivo(cantidad.value);
+        if (!opcion?.value || valor > disponible || valor === 0) {
+            hayCantidadInvalida = true;
+        }
+        if (opcion?.value) {
+            lotesSeleccionados.push(opcion.value);
+        }
+        cantidadAsignada += valor;
+    });
+
+    const lotesRepetidos = new Set(lotesSeleccionados).size !== lotesSeleccionados.length;
+    const completo = (
+        cantidadTotal > 0 &&
+        cantidadAsignada === cantidadTotal &&
+        !hayCantidadInvalida &&
+        !lotesRepetidos
+    );
+    const estado = contenedor.parentElement.querySelector('.estado-asignacion-lotes');
+    const faltante = cantidadTotal - cantidadAsignada;
+    estado.classList.toggle('completo', completo);
+    estado.classList.toggle('incompleto', !completo);
+    if (lotesRepetidos) {
+        estado.textContent = 'No se puede seleccionar el mismo lote más de una vez.';
+    } else if (faltante > 0) {
+        estado.textContent = `Faltan ${faltante} unidad(es) por asignar.`;
+    } else if (faltante < 0) {
+        estado.textContent = `Hay ${Math.abs(faltante)} unidad(es) de más asignadas.`;
+    } else if (hayCantidadInvalida) {
+        estado.textContent = 'Revise que cada cantidad sea mayor a cero y no exceda el stock del lote.';
+    } else {
+        estado.textContent = `Asignación completa: ${cantidadAsignada} unidad(es).`;
+    }
+
+    filas.forEach(fila => {
+        fila.querySelector('.btn-quitar-lote').disabled = filas.length === 1;
+    });
+    return completo;
+}
+
+function validarAsignacionesLotes() {
+    return Array.from(document.querySelectorAll('.asignaciones-lotes'))
+        .every(contenedor => actualizarAsignacionLotes(contenedor));
+}
+
+function configurarAsignacionesLotes() {
+    document.querySelectorAll('.asignaciones-lotes').forEach(contenedor => {
+        actualizarAsignacionLotes(contenedor, true);
+
+        contenedor.addEventListener('input', () => {
+            actualizarAsignacionLotes(contenedor);
+            validarStockDisponible();
+        });
+        contenedor.addEventListener('change', () => {
+            actualizarAsignacionLotes(contenedor);
+            validarStockDisponible();
+        });
+
+        const seccion = contenedor.parentElement;
+        seccion.querySelector('.btn-agregar-lote').addEventListener('click', () => {
+            const filas = contenedor.querySelectorAll('.asignacion-lote');
+            const nuevaFila = filas[0].cloneNode(true);
+            const select = nuevaFila.querySelector('.lote-select-modal');
+            const cantidad = nuevaFila.querySelector('.cantidad-lote-input');
+            const lotesUsados = new Set(Array.from(filas).map(fila =>
+                fila.querySelector('.lote-select-modal').value
+            ));
+            const alternativa = Array.from(select.options).find(opcion =>
+                opcion.value && !lotesUsados.has(opcion.value)
+            );
+            if (!alternativa) {
+                alert('No hay más lotes disponibles para agregar.');
+                return;
+            }
+
+            select.value = alternativa.value;
+            const total = enteroPositivo(
+                seccion.closest('.medicamento-surtir-item')
+                    .querySelector('.cantidad-surtir-input').value
+            );
+            const yaAsignado = Array.from(filas).reduce((suma, fila) =>
+                suma + enteroPositivo(fila.querySelector('.cantidad-lote-input').value), 0
+            );
+            cantidad.value = Math.min(
+                enteroPositivo(alternativa.dataset.existencia), Math.max(0, total - yaAsignado)
+            );
+            contenedor.appendChild(nuevaFila);
+            actualizarAsignacionLotes(contenedor);
+            validarStockDisponible();
+        });
+
+        contenedor.addEventListener('click', event => {
+            if (!event.target.closest('.btn-quitar-lote')) return;
+            const filas = contenedor.querySelectorAll('.asignacion-lote');
+            if (filas.length > 1) {
+                event.target.closest('.asignacion-lote').remove();
+                actualizarAsignacionLotes(contenedor);
+                validarStockDisponible();
+            }
+        });
+    });
+}
+
 function validarStockDisponible() {
     const inputs = document.querySelectorAll('.cantidad-surtir-input');
-    let todoDisponible = true;
+    let todoDisponible = validarAsignacionesLotes();
     
     inputs.forEach(input => {
         const solicitado = parseInt(input.dataset.solicitado);
@@ -284,10 +413,13 @@ function validarStockDisponible() {
                 : '<i class="fas fa-check-double"></i> Confirmar Surtido';
         }
     }
+    return todoDisponible;
 }
 
 // ===== EVENTOS =====
 document.addEventListener('DOMContentLoaded', function() {
+    configurarAsignacionesLotes();
+
     // Botón confirmar surtido
     const btnConfirmarSurtido = document.getElementById('btn-confirmar-surtido');
     if (btnConfirmarSurtido) {
@@ -305,6 +437,11 @@ document.addEventListener('DOMContentLoaded', function() {
     if (formSurtido) {
         formSurtido.addEventListener('submit', function(e) {
             e.preventDefault(); // Prevenir envío normal
+
+            if (!validarStockDisponible()) {
+                alert('Asigna la cantidad a surtir entre los lotes seleccionados antes de confirmar.');
+                return false;
+            }
             
             if (!confirm('¿Confirmas que deseas completar este colectivo?\n\nSe descontará del inventario.')) {
                 return false;

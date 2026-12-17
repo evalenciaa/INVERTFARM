@@ -6,19 +6,15 @@ from django.core.exceptions import PermissionDenied
 from functools import wraps
 
 
-GROUP_ALIASES = {
-    'Farmacéutico': {'Farmacéutico', 'Farmaceutico'},
-    'Jefe de Farmacia': {'Jefe de Farmacia', 'Jefe farmacia'},
-    'Enfermero': {'Enfermero', 'Enfermero/a'},
-    'Jefe de Enfermería': {'Jefe de Enfermería', 'Jefe enfermeros'},
-    'Médico': {'Médico', 'Medico'},
-}
-
-
 def group_required(*group_names):
     """
-    Decorador que verifica si el usuario pertenece a alguno de los grupos especificados.
-    Los superusuarios siempre tienen acceso.
+    Compatibilidad con rutas antiguas que declaraban un perfil por nombre.
+
+    La autorización operativa se decide ahora con ``permission_required`` y los
+    permisos que el usuario recibe desde sus grupos. Mantener una segunda lista
+    rígida de nombres de grupo impediría que las excepciones aprobadas por TI
+    funcionaran. Este decorador solo exige una sesión activa; los permisos de
+    la vista siguen siendo obligatorios.
     
     Uso:
         @group_required('Administrador', 'Farmacéutico')
@@ -34,23 +30,25 @@ def group_required(*group_names):
     def decorator(view_func):
         @wraps(view_func)
         def _wrapped_view(request, *args, **kwargs):
-            # Superusuarios siempre pasan
-            if request.user.is_superuser:
+            if request.user.is_authenticated and request.user.is_active:
                 return view_func(request, *args, **kwargs)
-            
-            nombres_aceptados = set()
-            for group_name in group_names:
-                nombres_aceptados.update(GROUP_ALIASES.get(group_name, {group_name}))
+            raise PermissionDenied('Se requiere una sesión activa.')
 
-            # Aceptar el nombre canónico y variantes históricas existentes.
-            if request.user.groups.filter(name__in=nombres_aceptados).exists():
+        return _wrapped_view
+    return decorator
+
+
+def any_permission_required(*permisos):
+    """Permite entrar a un módulo si el grupo concede al menos un permiso indicado."""
+    def decorator(view_func):
+        @wraps(view_func)
+        def _wrapped_view(request, *args, **kwargs):
+            usuario = request.user
+            if usuario.is_authenticated and usuario.is_active and (
+                usuario.is_superuser or any(usuario.has_perm(permiso) for permiso in permisos)
+            ):
                 return view_func(request, *args, **kwargs)
-            
-            # Si no tiene permiso, lanzar 403
-            raise PermissionDenied(
-                f"Se requiere pertenecer a alguno de estos grupos: {', '.join(group_names)}"
-            )
-        
+            raise PermissionDenied('No cuenta con un permiso para acceder a este módulo.')
         return _wrapped_view
     return decorator
 

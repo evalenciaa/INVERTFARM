@@ -1,5 +1,40 @@
 from django.contrib import admin
-from .models import Colectivo, ColectivoMedicamento
+from django.db.models import Count
+
+from .models import Colectivo, ColectivoMedicamento, Servicio
+
+
+@admin.register(Servicio)
+class ServicioAdmin(admin.ModelAdmin):
+    """Catálogo administrable por TI para las áreas clínicas de Enfermería."""
+
+    list_display = ('nombre', 'activo', 'orden', 'colectivos_registrados')
+    list_filter = ('activo',)
+    search_fields = ('nombre',)
+    list_editable = ('activo', 'orden')
+    ordering = ('orden', 'nombre')
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(
+            total_colectivos=Count('colectivos')
+        )
+
+    def colectivos_registrados(self, obj):
+        return obj.total_colectivos
+    colectivos_registrados.short_description = 'Colectivos registrados'
+    colectivos_registrados.admin_order_field = 'total_colectivos'
+
+    def has_delete_permission(self, request, obj=None):
+        if obj is not None and obj.colectivos.exists():
+            return False
+        return super().has_delete_permission(request, obj)
+
+    def get_actions(self, request):
+        acciones = super().get_actions(request)
+        # La desactivación conserva el historial; los registros sin uso aún
+        # pueden eliminarse desde su ficha individual.
+        acciones.pop('delete_selected', None)
+        return acciones
 
 
 class RegistroColectivoSoloLecturaAdmin(admin.ModelAdmin):
@@ -72,7 +107,7 @@ class ColectivoAdmin(RegistroColectivoSoloLecturaAdmin):
     
     def get_queryset(self, request):
         qs = super().get_queryset(request)
-        return qs.select_related('paciente', 'enfermero_solicitante', 'farmaceutico_asignado')
+        return qs.select_related('paciente', 'servicio', 'enfermero_solicitante', 'farmaceutico_asignado')
     
 @admin.register(ColectivoMedicamento)
 class ColectivoMedicamentoAdmin(RegistroColectivoSoloLecturaAdmin):

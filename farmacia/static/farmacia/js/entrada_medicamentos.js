@@ -224,17 +224,22 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function toggleTipoEntrada() {
         const esTransferencia = tipoEntrada.value === 'TRANSFERENCIA';
+        const actualizarIndicadorObligatorio = (campo, obligatorio) => {
+            campo.required = obligatorio;
+            document.querySelector(`label[for="${campo.id}"]`)
+                ?.classList.toggle('required', obligatorio);
+        };
 
         grupoInstitucion.hidden = !esTransferencia;
         grupoAlmacen.hidden = esTransferencia;
 
-        institucionSelect.required = esTransferencia;
+        actualizarIndicadorObligatorio(institucionSelect, esTransferencia);
         institucionSelect.disabled = !esTransferencia;
 
-        almacenSelect.required = !esTransferencia;
+        actualizarIndicadorObligatorio(almacenSelect, !esTransferencia);
         almacenSelect.disabled = esTransferencia;
 
-        fuenteSelect.required = !esTransferencia;
+        actualizarIndicadorObligatorio(fuenteSelect, !esTransferencia);
 
         if (esTransferencia) {
             almacenSelect.value = '';

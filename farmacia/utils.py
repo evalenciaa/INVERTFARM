@@ -35,15 +35,12 @@ class ProcesadorCargaMasiva:
         self.medicamentos_cache = {}
         
     def procesar(self):
-        """Procesa el archivo Excel y retorna resultados"""
         try:
-            # Leer Excel con tipo explícito para clave (evita conversión numérica)
             df = pd.read_excel(
                 self.archivo, 
                 engine='openpyxl', 
                 dtype={'clave': str, 'lote': str}
             )
-
             if len(df) > self.MAX_FILAS:
                 return {'error': f'El archivo excede el límite de {self.MAX_FILAS} filas por carga.'}
             
@@ -69,8 +66,7 @@ class ProcesadorCargaMasiva:
             # FASE 2: Procesar en bulk con transaction
             with transaction.atomic():
                 self._procesar_medicamentos_bulk(datos_validados)
-                self._procesar_lotes_bulk(datos_validados)
-            
+                self._procesar_lotes_bulk(datos_validados)            
             return {
                 'success': True, 
                 'mensaje': 'Carga masiva completada',

@@ -464,6 +464,57 @@
     width: 100%;
 }
 
+.asignaciones-lotes {
+    display: grid;
+    gap: 7px;
+}
+
+.asignacion-lote {
+    display: grid;
+    grid-template-columns: minmax(175px, 1fr) 74px 30px;
+    gap: 7px;
+    align-items: center;
+}
+
+.cantidad-lote-input {
+    width: 100%;
+    min-height: 38px;
+    padding: 6px;
+    border: 1px solid #ced7d2;
+    border-radius: 5px;
+    text-align: center;
+}
+
+.btn-quitar-lote {
+    width: 30px;
+    height: 30px;
+    border: 0;
+    border-radius: 50%;
+    color: #a62f2f;
+    background: #fff0f0;
+    cursor: pointer;
+}
+
+.btn-quitar-lote:disabled {
+    visibility: hidden;
+}
+
+.btn-agregar-lote {
+    margin-top: 8px;
+    padding: 5px 9px;
+    font-size: .78rem;
+}
+
+.estado-asignacion-lotes {
+    min-height: 19px;
+    margin-top: 5px;
+    color: #6b776f;
+    font-size: .78rem;
+}
+
+.estado-asignacion-lotes.completo { color: #17643c; }
+.estado-asignacion-lotes.incompleto { color: #a13535; }
+
 @media (max-width: 768px) {
     .medicamento-surtir-item {
         grid-template-columns: 1fr;

@@ -1,0 +1,18 @@
+{% for lote in lotes %}
+<tr class="lote-row {% if lote.dias_para_caducidad < 180 %}fondo-rojo{% elif lote.dias_para_caducidad <= 365 %}fondo-amarillo{% else %}fondo-verde{% endif %}"
+    data-lote-id="{{ lote.id }}" data-clave="{{ lote.medicamento.clave|escapejs }}" data-descripcion="{{ lote.medicamento.descripcion|escapejs }}" data-lote="{{ lote.lote_codigo|escapejs }}" data-fecha="{{ lote.fecha_caducidad|date:'Y-m-d' }}" data-existencia="{{ lote.existencia }}" data-costo-unitario="{{ lote.costo_unitario }}" data-costo-total="{{ lote.costo_total }}" data-presentacion="{{ lote.presentacion.nombre|escapejs }}" data-dias="{{ lote.dias_para_caducidad }}">
+    <td class="clave-cell"><span class="badge badge-clave">{{ lote.medicamento.clave }}</span></td>
+    <td class="descripcion-cell"><div class="descripcion-content">{{ lote.medicamento.descripcion }}</div></td>
+    <td class="lote-cell"><span class="badge-lote"><i class="fas fa-barcode" aria-hidden="true"></i><span class="lote-text">{{ lote.lote_codigo|default:"N/A" }}</span></span></td>
+    <td class="presentacion-cell"><span class="badge">{{ lote.presentacion.nombre|default:"N/A" }}</span></td>
+    <td class="existencia-cell"><span class="badge-existencia">{{ lote.existencia }}</span></td>
+    <td class="caducidad-cell"><span class="fecha-caducidad">{{ lote.fecha_caducidad|date:"d/m/Y" }}</span><br><small class="dias-restantes">({{ lote.dias_para_caducidad }} días)</small></td>
+    <td class="origen-cell"><span class="badge badge-origen"><i class="fas fa-file-import"></i>{{ lote.origen|default:"N/A" }}</span></td>
+    <td class="contrato-cell"><span class="badge badge-contrato"><span class="contrato-text">{{ lote.contrato|default:"N/A" }}</span></span></td>
+    <td class="fuente-cell"><span class="badge badge-fuente"><i class="fas fa-hand-holding-usd" aria-hidden="true"></i><span class="fuente-text">{{ lote.fuente_financiamiento|default:"N/A" }}</span></span></td>
+    <td class="costo-total-cell"><div class="costo-badge"><div class="costo-total">${{ lote.costo_total|floatformat:2 }}</div><div class="costo-detalle">{{ lote.existencia|floatformat:0 }} × ${{ lote.costo_unitario|floatformat:2 }}</div></div></td>
+    <td class="acciones-cell"><div class="action-buttons"><button class="btn-action btn-view" onclick="verDetalleLote('{{ lote.id }}')" title="Ver detalles"><i class="fas fa-eye"></i></button><button class="btn-action btn-qr" onclick="generarQRIndividual('{{ lote.id|escapejs }}')" title="Generar QR"><i class="fas fa-qrcode"></i></button>{% if es_admin %}<button class="btn-action btn-edit" onclick="editarLote('{{ lote.id }}')" title="Editar lote"><i class="fas fa-edit"></i></button>{% endif %}<button class="btn-action btn-delete" onclick="eliminarLote('{{ lote.id|escapejs }}')" title="Eliminar"><i class="fas fa-trash-alt"></i></button></div></td>
+</tr>
+{% empty %}
+<tr><td colspan="11" class="empty-state"><div class="empty-content"><i class="fas fa-inbox"></i><p>No se encontraron lotes en inventario</p><a href="{% url 'carga_masiva' %}" class="btn btn-primary"><i class="fas fa-plus"></i> Agregar Lotes</a></div></td></tr>
+{% endfor %}

@@ -23,7 +23,7 @@
     
     <link rel="stylesheet" href="{% static 'farmacia/css/farmacia.css' %}">
     <link rel="stylesheet" href="{% static 'farmacia/css/reportes.css' %}">
-    <link rel="stylesheet" href="{% static 'farmacia/css/reportes_moderno.css' %}?v=20260925-1">
+    <link rel="stylesheet" href="{% static 'farmacia/css/reportes_moderno.css' %}?v=20261013-2">
 </head>
 <body class="reportes-page">
     <div class="app-container is-collapsed">
@@ -33,7 +33,7 @@
                 <span class="nav-section-label">Navegación</span>
                 <a href="{% url 'principal' %}" class="nav-link" title="Inicio"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M6 20V9l6-5 6 5v11"/><path d="M9 20v-6h6v6"/></svg></span><span class="nav-label">Inicio</span></a>
                 <a href="{% url 'farmacia' %}" class="nav-link is-active" aria-current="page" title="Farmacia"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m8 5 11 11a3 3 0 0 1-4 4L4 9a3 3 0 0 1 4-4Z"/><path d="m8 13 5-5"/></svg></span><span class="nav-label">Farmacia</span></a>
-                <a href="{% url 'enfermeria_principal' %}" class="nav-link" title="Enfermería"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/><path d="M18 6h4"/><path d="M20 4v4"/></svg></span><span class="nav-label">Enfermería</span></a>
+                {% if ui.mostrar_enfermeria %}<a href="{% url 'enfermeria_principal' %}" class="nav-link" title="Enfermería"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/><path d="M18 6h4"/><path d="M20 4v4"/></svg></span><span class="nav-label">Enfermería</span></a>{% endif %}
                 {% if user.is_superuser %}<span class="nav-section-label nav-section-secondary">Administración</span><a href="{% url 'admin:index' %}" class="nav-link" title="Administración TI"><span class="nav-icon"><i class="fas fa-users"></i></span><span class="nav-label">Administración TI</span></a><a href="{% url 'panel_backups' %}" class="nav-link" title="Copias de seguridad"><span class="nav-icon"><i class="fas fa-database"></i></span><span class="nav-label">Copias de seguridad</span></a>{% endif %}
             </nav>
             <div class="sidebar-footer"><div class="sidebar-user"><span class="user-avatar">{% if user.first_name or user.last_name %}{{ user.first_name|first|upper }}{{ user.last_name|first|upper }}{% else %}{{ user.username|slice:':2'|upper }}{% endif %}</span><span class="user-copy"><strong>{{ user.get_full_name|default:user.username }}</strong><small>{% if user.is_superuser %}Administrador{% else %}{{ user.get_rol_display }}{% endif %}</small></span></div><a href="{% url 'logout' %}" class="logout-link" title="Cerrar sesión" aria-label="Cerrar sesión">↪</a></div>
@@ -53,8 +53,8 @@
                     </div>
                 </div>
                 <div class="filter-group global-filter-group">
-                    <input type="date" id="fechaInicio" class="date-input">
-                    <input type="date" id="fechaFin" class="date-input">
+                    <input type="date" id="fechaInicio" class="date-input" aria-label="Fecha inicial">
+                    <input type="date" id="fechaFin" class="date-input" aria-label="Fecha final">
                     <button class="btn-filter" id="filtrarFechas">
                         <i class="fas fa-filter"></i> Filtrar
                     </button>
@@ -130,29 +130,29 @@
 
             <!-- Tabs de Navegación -->
             <div class="tabs-container">
-                <div class="tabs-nav">
-                    <button class="tab-btn active" data-tab="historial">
+                <div class="tabs-nav" role="tablist" aria-label="Vistas de reportes">
+                    <button class="tab-btn active" type="button" role="tab" aria-selected="true" aria-controls="tab-historial" data-tab="historial">
                         <i class="fas fa-history"></i> Historial de Salidas
                     </button>
-                    <button class="tab-btn" data-tab="medicamentos">
+                    <button class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="tab-medicamentos" data-tab="medicamentos">
                         <i class="fas fa-chart-bar"></i> Medicamentos Más Dispensados
                     </button>
-                    <button class="tab-btn" data-tab="pacientes">
+                    <button class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="tab-pacientes" data-tab="pacientes">
                         <i class="fas fa-user-md"></i> Pacientes Frecuentes
                     </button>
-                    <button class="tab-btn" data-tab="tendencias">
+                    <button class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="tab-tendencias" data-tab="tendencias">
                         <i class="fas fa-chart-line"></i> Tendencias Temporales
                     </button>
-                    <button class="tab-btn" data-tab="lento-movimiento">
+                    <button class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="tab-lento-movimiento" data-tab="lento-movimiento">
                         <i class="fas fa-hourglass-half"></i>Lento Movimiento
                     </button>
-                    <button class="tab-btn" data-tab="registro-recetas">
+                    <button class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="tab-registro-recetas" data-tab="registro-recetas">
                         <i class="fas fa-file-prescription"></i> Registro de Recetas
                     </button>
                 </div>
 
                 <!-- Tab 1: Historial de Salidas -->
-                <div class="tab-content active" id="tab-historial">
+                <div class="tab-content active" id="tab-historial" role="tabpanel">
                     <div class="content-card">
                         <div class="card-header">
                             <h3><i class="fas fa-list"></i> Historial Completo de Salidas</h3>
@@ -180,7 +180,7 @@
                                         <th>Acciones</th>
                                     </tr>
                                 </thead>
-                                <tbody id="tableSalidasBody">
+                                <tbody id="tableSalidasBody" aria-live="polite">
                                     <!-- Datos dinámicos -->
                                 </tbody>
                             </table>
@@ -196,7 +196,7 @@
                 </div>
 
                 <!-- Tab 2: Medicamentos Más Dispensados -->
-                <div class="tab-content" id="tab-medicamentos">
+                <div class="tab-content" id="tab-medicamentos" role="tabpanel">
                     <div class="charts-grid">
                         <div class="content-card">
                             <div class="card-header">
@@ -225,7 +225,7 @@
                 </div>
 
                 <!-- Tab 3: Pacientes Frecuentes -->
-                <div class="tab-content" id="tab-pacientes">
+                <div class="tab-content" id="tab-pacientes" role="tabpanel">
                     <div class="charts-grid">
                         <div class="content-card">
                             <div class="card-header">
@@ -250,6 +250,7 @@
                                             <th>Medicamentos</th>
                                             <th>Última Visita</th>
                                             <th>Gasto Total</th>
+                                            <th>Detalle</th>
                                         </tr>
                                     </thead>
                                     <tbody id="tablePacientesBody">
@@ -262,16 +263,13 @@
                 </div>
 
                 <!-- Tab 4: Tendencias Temporales -->
-                <div class="tab-content" id="tab-tendencias">
+                <div class="tab-content" id="tab-tendencias" role="tabpanel">
                     <div class="content-card full-width">
                         <div class="card-header">
                             <h3><i class="fas fa-chart-line"></i> Tendencia de Salidas por Mes</h3>
-                            <select id="yearSelector" class="chart-selector">
-                                <option value="2025">2025</option>
-                                <option value="2024">2024</option>
-                                <option value="2023">2023</option>
-                            </select>
+                            <select id="yearSelector" class="chart-selector" aria-label="Año de la tendencia"></select>
                         </div>
+                        <p id="tendenciasFechaCorte" class="report-period-note" aria-live="polite"></p>
                         <div class="chart-container-large">
                             <canvas id="chartTendencias"></canvas>
                         </div>
@@ -299,7 +297,7 @@
                 </div>
 
                                 <!-- Tab 5: Medicamentos de Lento Movimiento -->
-                <div class="tab-content" id="tab-lento-movimiento">
+                <div class="tab-content" id="tab-lento-movimiento" role="tabpanel">
                     <div class="content-card">
                     <div class="card-header">
                         <h3><i class="fas fa-hourglass-half"></i> Medicamentos de Lento Movimiento</h3>
@@ -335,7 +333,7 @@
                 </div>
 
                 <!-- Tab 6: Registro de Recetas -->
-                <div class="tab-content" id="tab-registro-recetas">
+                <div class="tab-content" id="tab-registro-recetas" role="tabpanel">
                     <div class="content-card">
                         <div class="card-header">
                             <h3><i class="fas fa-file-prescription"></i> Registro de Recetas Surtidas</h3>
@@ -446,6 +444,27 @@
     <div class="modal-overlay" id="modal-overlay-lento-movimiento" style="display: none;"
         onclick="cerrarModalExportarLentoMovimiento()"></div>
 
+    <div id="modal-detalle-paciente" class="modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="titulo-detalle-paciente">
+        <div class="modal-content modal-detalle-paciente">
+            <div class="modal-header">
+                <h3 id="titulo-detalle-paciente"><i class="fas fa-pills"></i> Medicamentos dispensados</h3>
+                <button class="btn-close" type="button" onclick="cerrarDetallePaciente()" aria-label="Cerrar detalle">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <p id="descripcion-detalle-paciente" class="detalle-paciente-descripcion"></p>
+                <div class="table-wrapper">
+                    <table class="data-table">
+                        <thead><tr><th>Clave</th><th>Medicamento</th><th>Cantidad dispensada</th></tr></thead>
+                        <tbody id="detallePacienteBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="modal-overlay" id="modal-overlay-detalle-paciente" style="display: none;" onclick="cerrarDetallePaciente()"></div>
+
     <script>
         window.STATIC_LOGO_URL = "{% static 'farmacia/img/logo.jpg' %}";
     </script>
@@ -454,6 +473,7 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
     
-    <script src="{% static 'farmacia/js/reportes.js' %}"></script>
+    <script src="{% static 'farmacia/js/ux_feedback.js' %}"></script>
+    <script src="{% static 'farmacia/js/reportes.js' %}?v=20261013-6"></script>
 </body>
 </html>

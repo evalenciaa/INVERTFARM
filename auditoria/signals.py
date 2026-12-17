@@ -110,3 +110,37 @@ def auditar_permisos_directos_usuario(sender, instance, action, pk_set, **kwargs
     if action in {'post_add', 'post_remove'}:
         codenames = list(Permission.objects.filter(pk__in=pk_set or set()).values_list('codename', flat=True))
         _registrar_cambio_m2m(instance, 'permisos_directos', action, codenames)
+
+
+def _registrar_cambio_permisos_grupo(grupo, accion, permisos):
+    registrar_evento(
+        'EDITAR',
+        'Grupo de acceso',
+        objeto=grupo,
+        detalles={
+            'grupo': grupo.name,
+            'campo': 'permisos',
+            'operacion': accion,
+            'permisos': permisos,
+        },
+    )
+
+
+@receiver(m2m_changed, sender=Group.permissions.through)
+def auditar_permisos_grupo(sender, instance, action, pk_set, **kwargs):
+    """Conserva la evidencia de qué permiso se añadió o retiró de cada grupo."""
+    if action == 'pre_clear':
+        instance._permisos_grupo_auditoria = list(
+            instance.permissions.values_list('content_type__app_label', 'codename')
+        )
+        return
+    if action == 'post_clear':
+        permisos = [f'{app}.{codigo}' for app, codigo in getattr(instance, '_permisos_grupo_auditoria', [])]
+        _registrar_cambio_permisos_grupo(instance, action, permisos)
+        return
+    if action in {'post_add', 'post_remove'}:
+        permisos = [
+            f'{permiso.content_type.app_label}.{permiso.codename}'
+            for permiso in Permission.objects.filter(pk__in=pk_set or set()).select_related('content_type')
+        ]
+        _registrar_cambio_permisos_grupo(instance, action, permisos)

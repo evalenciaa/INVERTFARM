@@ -1,0 +1,16 @@
+{% for item in antibioticos %}
+<tr class="lote-row {% if item.aware == 'Access' %}fondo-verde{% elif item.aware == 'Watch' %}fondo-amarillo{% elif item.aware == 'Reserve' %}fondo-rojo{% endif %}"
+    data-clave="{{ item.clave|escapejs }}" data-descripcion="{{ item.descripcion|escapejs }}" data-atc="{{ item.codigo_atc|escapejs }}" data-aware="{{ item.aware|escapejs }}">
+    <td class="clave-cell"><span class="badge badge-clave">{{ item.clave }}</span></td>
+    <td class="descripcion-cell"><div class="descripcion-content">{{ item.descripcion }}</div></td>
+    <td class="presentacion-cell" style="text-align:center;">{{ item.via_administracion|default:"N/A" }}</td>
+    <td class="presentacion-cell" style="text-align:center;"><span class="badge badge-lote">{{ item.codigo_atc|default:"N/A" }}</span></td>
+    <td class="caducidad-cell"><span class="badge {% if item.aware == 'Access' %}badge-success{% elif item.aware == 'Watch' %}badge-warning{% elif item.aware == 'Reserve' %}badge-danger{% endif %}">{{ item.aware|default:"N/A" }}</span></td>
+    {% if mostrar_indicadores_farmacia %}<td class="existencia-cell">{{ item.gramos_por_pieza|default:"-" }}</td>
+    <td class="existencia-cell"><span class="badge-existencia">{{ item.consumo_total|default:"0" }}</span></td>
+    <td class="existencia-cell">{{ item.valor_atc|default:"-" }}</td>
+    <td class="existencia-cell"><span class="badge-existencia">{{ item.ddd_consumidas|floatformat:2|default:"0" }}</span></td>{% endif %}
+</tr>
+{% empty %}
+<tr><td colspan="{{ columnas_inventario_antibioticos }}" class="empty-state"><div class="empty-content"><i class="fas fa-inbox"></i><p>No hay medicamentos marcados como antibiótico en el catálogo.</p></div></td></tr>
+{% endfor %}

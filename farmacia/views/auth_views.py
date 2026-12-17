@@ -12,7 +12,8 @@ from django.views.decorators.cache import never_cache
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils import timezone
 from farmacia.forms import CambioContrasenaObligatorioForm
-from farmacia.decorators import group_required
+from farmacia.navigation import navegacion_usuario
+from farmacia.decorators import any_permission_required
 from axes.models import AccessAttempt
 from axes.handlers.proxy import AxesProxyHandler
 from auditoria.services import registrar_evento
@@ -28,13 +29,16 @@ def inicio(request):
 
 
 @login_required(login_url='login')
-@group_required('Farmacéutico', 'Jefe de Farmacia')
+@any_permission_required(
+    'farmacia.add_medicamento', 'farmacia.add_entrada', 'farmacia.create_salida',
+    'farmacia.manage_lotes', 'farmacia.view_reportes', 'farmacia.view_carga_masiva',
+)
 def vista_farmacia(request):
     return render(request, 'farmacia.html')
 
 
 @login_required(login_url='login')
-@group_required('Jefe de Farmacia')
+@any_permission_required('farmacia.manage_lotes')
 def vista_farmacia_g(request):
     """Vista para el inventario por lotes"""
     return render(request, 'farmacia_g.html', {
@@ -171,40 +175,14 @@ def cambiar_contrasena_obligatoria(request):
 @never_cache
 @login_required(login_url='login')
 def bienvenida(request):
-    def tiene_acceso(user, grupos_requeridos, permiso=None):
-        if user.is_superuser:
-            return True
-        pertenece_al_grupo = user.groups.filter(name__in=grupos_requeridos).exists()
-        return pertenece_al_grupo and (permiso is None or user.has_perm(permiso))
-
-    grupos_farmacia = ['Farmacéutico', 'Jefe de Farmacia']
-    grupos_enfermeria = ['Enfermero', 'Jefe de Enfermería']
-
-    modulos = [
-        {
-            'nombre': 'Farmacia',
-            'descripcion': 'Gestión de medicamentos y lotes',
-            'url': 'farmacia',
-            'acceso': tiene_acceso(request.user, grupos_farmacia),
-        },
-        {
-            'nombre': 'Enfermería',
-            'descripcion': 'Gestión de pacientes y colectivos',
-            'url': 'enfermeria_principal',
-            'acceso': tiene_acceso(
-                request.user,
-                grupos_enfermeria,
-                'enfermeria.view_colectivo',
-            ),
-        },
-    ]
+    navegacion = navegacion_usuario(request.user)
 
     return render(request, 'principal.html', {
-        'modulos': modulos,
         'last_login': request.user.last_login,
-        'farmacia_acceso': modulos[0]['acceso'],
-        'enfermeria_acceso': modulos[1]['acceso'],
+        **navegacion,
         'fecha_actual': timezone.localdate(),
         'can_manage_backups': request.user.is_superuser,
-        'can_view_alertas': request.user.has_perm('farmacia.view_lote'),
+        'can_view_alertas': (
+            request.user.has_perm('farmacia.manage_lotes')
+        ),
     })

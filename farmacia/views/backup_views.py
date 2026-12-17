@@ -15,6 +15,8 @@ import shutil
 import tarfile
 import tempfile
 import uuid
+import threading
+from django.db import close_old_connections
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -602,6 +604,17 @@ def panel_backups(request):
     })
 
 
+def _lanzar_worker_en_segundo_plano():
+    def _correr():
+        close_old_connections()
+        try:
+            procesar_siguiente_trabajo_respaldo()
+        finally:
+            close_old_connections()
+
+    hilo = threading.Thread(target=_correr, daemon=True)
+    hilo.start()
+
 @never_cache
 @login_required
 @require_http_methods(['POST'])
@@ -618,6 +631,7 @@ def crear_backup(request):
                 'error': 'Ya hay una operación de respaldos en curso o en espera.',
                 'job': _serializar_trabajo(trabajo, incluir_token=True),
             }, status=409)
+        _lanzar_worker_en_segundo_plano()    
         registrar_evento('RESPALDO', 'Backup', objeto=str(trabajo.identificador), detalles={
             'operacion': 'encolar_creacion', 'solicitado_por': request.user.get_username(),
         })

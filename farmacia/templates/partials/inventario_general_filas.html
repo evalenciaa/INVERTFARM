@@ -1,0 +1,34 @@
+{% for item in inventario %}
+<tr data-medicamento-id="{{ item.medicamento__id }}"
+    data-clave="{{ item.medicamento__clave }}"
+    data-descripcion="{{ item.medicamento__descripcion }}"
+    data-existencia="{{ item.existencia_total }}"
+    {% if mostrar_indicadores_farmacia %}
+    data-cpm="{{ item.cpm_medicamento }}"
+    data-stock-maximo="{{ item.stock_maximo }}"
+    data-excedente="{{ item.excedente }}"
+    data-porcentaje="{{ item.porcentaje }}"
+    data-estado="{{ item.estado }}"
+    {% endif %}>
+    <td class="clave-cell">{{ item.medicamento__clave }}</td>
+    <td class="descripcion-cell">{{ item.medicamento__descripcion }}</td>
+    <td class="existencia-cell">
+        <span class="badge-existencia{% if mostrar_indicadores_farmacia %} {% if item.estado == 'desabasto' %}badge-critico{% elif item.estado == 'bajo' %}badge-bajo{% elif item.estado == 'excedente' %}badge-excedente{% else %}badge-adecuado{% endif %}{% endif %}">{{ item.existencia_total }}</span>
+    </td>
+    {% if mostrar_indicadores_farmacia %}<td class="cpm-cell">{{ item.cpm_medicamento }}</td>
+    <td class="estado-cell">
+        {% if item.estado == 'desabasto' %}
+        <span class="badge badge-critico"><i class="fas fa-times-circle"></i><span class="estado-contenido"><strong>Desabasto</strong><small>0% de máx. {{ item.stock_maximo }}</small></span></span>
+        {% elif item.estado == 'bajo' %}
+        <span class="badge badge-bajo"><i class="fas fa-exclamation-triangle"></i><span class="estado-contenido"><strong>Stock bajo</strong><small>{{ item.porcentaje }}% de máx. {{ item.stock_maximo }}</small></span></span>
+        {% elif item.estado == 'excedente' %}
+        <span class="badge badge-excedente"><i class="fas fa-boxes-stacked"></i><span class="estado-contenido"><strong>Excedente: {{ item.excedente }}</strong><small>{{ item.porcentaje }}% de máx. {{ item.stock_maximo }}</small></span></span>
+        {% else %}
+        <span class="badge badge-adecuado"><i class="fas fa-check-circle"></i><span class="estado-contenido"><strong>Stock adecuado</strong><small>{{ item.porcentaje }}% de máx. {{ item.stock_maximo }}</small></span></span>
+        {% endif %}
+    </td>{% endif %}
+    {% if puede_eliminar_medicamento %}<td class="acciones-cell"><div class="action-buttons"><button class="btn-action btn-delete" onclick="confirmarEliminacionMedicamento('{{ item.medicamento__id }}', '{{ item.medicamento__descripcion|escapejs }}')" title="Eliminar medicamento"><i class="fas fa-trash-alt"></i></button></div></td>{% endif %}
+</tr>
+{% empty %}
+<tr><td colspan="{{ columnas_inventario_general }}" class="empty-state"><i class="fas fa-inbox"></i><p>No se encontraron medicamentos en inventario</p></td></tr>
+{% endfor %}

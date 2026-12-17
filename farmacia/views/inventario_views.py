@@ -12,7 +12,11 @@ from math import ceil
 from xml.sax.saxutils import escape as escape_xml
 
 from django.contrib.auth.decorators import login_required, permission_required
-from django.db.models import Sum, Q, F, Value, IntegerField, DecimalField, ExpressionWrapper
+from django.core.paginator import Paginator
+from django.db.models import (
+    Sum, Q, F, Value, IntegerField, DecimalField, ExpressionWrapper,
+    Case, When, Count,
+)
 from django.db.models.functions import Coalesce
 from django.http import JsonResponse
 from django.shortcuts import render, redirect, get_object_or_404
@@ -23,12 +27,169 @@ from django.views.decorators.http import require_http_methods
 from ..decorators import group_required
 from ..cpm import calcular_estado_inventario
 from ..forms import MedicamentoForm
+from ..navigation import mostrar_indicadores_farmacia
 from ..models import (
-    Lote, Medicamento, Presentacion, CPMMedicamento, CatalogoAntibioticosWHO,
+    Lote, Medicamento, Presentacion, CatalogoAntibioticosWHO,
     RecetaMedicamento,
 )
 
 logger = logging.getLogger(__name__)
+
+
+FILAS_INVENTARIO_POR_CARGA = 50
+
+
+def _numero_pagina(request):
+    """Normaliza la página solicitada para las cargas progresivas."""
+    try:
+        return max(int(request.GET.get('page', 1)), 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def _pagina(queryset, request, total=None):
+    paginator = Paginator(queryset, FILAS_INVENTARIO_POR_CARGA)
+    # Algunas agregaciones de MySQL no pueden envolverse en COUNT(*) cuando
+    # contienen la relación opcional de CPM. El total se obtiene con una
+    # consulta sencilla y se conserva la paginación normal para las filas.
+    if total is not None:
+        paginator.__dict__['count'] = total
+    return paginator.get_page(
+        _numero_pagina(request)
+    )
+
+
+def _consulta_inventario_general(busqueda='', clave='', descripcion='', estado=''):
+    """Consulta agregada y ordenada por clave del catálogo."""
+    inventario = (
+        Lote.objects.values(
+            'medicamento__id', 'medicamento__clave', 'medicamento__descripcion',
+        ).annotate(
+            existencia_total=Sum('existencia'),
+            cpm_medicamento=Coalesce(
+                F('medicamento__cpm_medicamento__valor'),
+                Value(0), output_field=IntegerField()
+            ),
+        ).annotate(
+            stock_maximo_calculado=ExpressionWrapper(
+                F('cpm_medicamento') * Value(2) + Value(10),
+                output_field=IntegerField(),
+            ),
+        ).order_by('medicamento__clave', 'medicamento__id')
+    )
+
+    if busqueda:
+        inventario = inventario.filter(
+            Q(medicamento__descripcion__icontains=busqueda) |
+            Q(medicamento__clave__icontains=busqueda)
+        )
+    if clave:
+        inventario = inventario.filter(medicamento__clave__icontains=clave)
+    if descripcion:
+        inventario = inventario.filter(medicamento__descripcion__icontains=descripcion)
+    return inventario
+
+
+def _filas_inventario_general(pagina):
+    """Añade los indicadores de presentación sólo a la página solicitada."""
+    filas = []
+    for item in pagina.object_list:
+        item.update(calcular_estado_inventario(
+            item['existencia_total'], item['cpm_medicamento']
+        ))
+        filas.append(item)
+    return filas
+
+
+def _total_inventario_general(busqueda=''):
+    lotes = Lote.objects.all()
+    if busqueda:
+        lotes = lotes.filter(
+            Q(medicamento__descripcion__icontains=busqueda) |
+            Q(medicamento__clave__icontains=busqueda)
+        )
+    return lotes.values('medicamento_id').distinct().count()
+
+
+def _filtrar_estado_inventario(inventario, estado):
+    """Filtra estado en memoria para evitar un HAVING incompatible con MySQL."""
+    if not estado:
+        return inventario
+    return [
+        item for item in inventario.iterator()
+        if calcular_estado_inventario(
+            item['existencia_total'], item['cpm_medicamento']
+        )['estado'] == estado
+    ]
+
+
+def _consulta_lotes_ordenada():
+    """Orden verde, amarillo y rojo; después fecha y clave para orden estable."""
+    hoy = timezone.localdate()
+    limite_amarillo = hoy + timedelta(days=180)
+    limite_verde = hoy + timedelta(days=365)
+    return (
+        Lote.objects.select_related('medicamento', 'presentacion').annotate(
+            costo_total=ExpressionWrapper(
+                F('existencia') * F('costo_unitario'),
+                output_field=DecimalField(max_digits=14, decimal_places=2),
+            ),
+            orden_semaforo=Case(
+                When(fecha_caducidad__gt=limite_verde, then=Value(0)),
+                When(fecha_caducidad__gte=limite_amarillo, then=Value(1)),
+                default=Value(2),
+                output_field=IntegerField(),
+            ),
+        ).order_by('orden_semaforo', 'fecha_caducidad', 'medicamento__clave', 'id')
+    )
+
+
+def _filas_lotes(pagina):
+    hoy = timezone.localdate()
+    filas = list(pagina.object_list)
+    for lote in filas:
+        lote.dias_para_caducidad = (lote.fecha_caducidad - hoy).days
+    return filas
+
+
+def _consulta_antibioticos():
+    """Da prioridad visual a Access, Watch y Reserve, en ese orden."""
+    return (
+        Medicamento.objects.filter(es_antibiotico=True, activo=True).annotate(
+            orden_aware=Case(
+                When(categoria_aware='Access', then=Value(0)),
+                When(categoria_aware='Watch', then=Value(1)),
+                When(categoria_aware='Reserve', then=Value(2)),
+                default=Value(3),
+                output_field=IntegerField(),
+            ),
+        ).order_by('orden_aware', 'clave', 'id')
+    )
+
+
+def _filas_antibioticos(antibioticos, consumos_map):
+    filas = []
+    for med in antibioticos:
+        gramos_por_pieza = med.gramos_por_pieza or Decimal('0')
+        valor_atc = med.valor_atc or Decimal('0')
+        consumo_total = consumos_map.get(med.id, 0)
+        ddd_consumidas = (
+            Decimal(consumo_total) * gramos_por_pieza / valor_atc
+            if valor_atc > 0 else Decimal('0')
+        )
+        filas.append({
+            'id': med.id,
+            'clave': med.clave,
+            'descripcion': med.descripcion,
+            'via_administracion': med.via_administracion or '',
+            'codigo_atc': med.codigo_atc or '',
+            'aware': (med.categoria_aware or '').strip() or 'N/A',
+            'gramos_por_pieza': gramos_por_pieza,
+            'valor_atc': valor_atc,
+            'consumo_total': consumo_total,
+            'ddd_consumidas': round(ddd_consumidas, 2),
+        })
+    return filas
 
 
 def _consumo_antibioticos_por_medicamento(fecha_inicio, fecha_fin_exclusiva):
@@ -96,7 +257,7 @@ def tiene_acceso_farmacia(user):
 
 @login_required
 @require_http_methods(['GET'])
-@permission_required('farmacia.view_lote', raise_exception=True)
+@permission_required('farmacia.manage_lotes', raise_exception=True)
 def alertas(request):
     usuario = request.user
     es_admin = usuario.is_superuser or usuario.groups.filter(name='Administrador').exists()
@@ -121,6 +282,7 @@ def alertas(request):
             lotes = lotes.filter(fecha_caducidad__lte=hoy + timedelta(days=180))
 
     medicamentos = Medicamento.objects.all()
+    puede_eliminar_medicamento = request.user.has_perm('farmacia.delete_medicamento')
     context = {
         'lotes': lotes,
         'medicamentos': medicamentos,
@@ -132,17 +294,13 @@ def alertas(request):
 
 @login_required
 @require_http_methods(["POST", "GET"])
-@group_required('Jefe de Farmacia')
-@permission_required('farmacia.change_lote', raise_exception=True)
+@permission_required('farmacia.manage_lotes', raise_exception=True)
 def editar_lote(request, lote_id):
     lote = get_object_or_404(Lote, id=lote_id)
 
     if request.method == 'POST':
         try:
-            cpm = request.POST.get('cpm')
             presentacion_id = request.POST.get('presentacion')
-            if cpm:
-                lote.cpm = float(cpm)
             if presentacion_id:
                 presentacion = get_object_or_404(Presentacion, id=presentacion_id)
                 lote.presentacion = presentacion
@@ -165,7 +323,6 @@ def editar_lote(request, lote_id):
     return JsonResponse({
         'id': lote.id,
         'medicamento': f"{lote.medicamento.clave} - {lote.medicamento.descripcion}",
-        'cpm': str(lote.cpm),
         'presentacion_id': lote.presentacion.id if lote.presentacion else '',
         'lote_codigo': lote.lote_codigo,
         'existencia': lote.existencia,
@@ -176,8 +333,7 @@ def editar_lote(request, lote_id):
 @never_cache
 @login_required(login_url='login')
 @require_http_methods(['GET', 'POST'])
-@group_required('Jefe de Farmacia')
-@permission_required('farmacia.change_lote', raise_exception=True)
+@permission_required('farmacia.manage_lotes', raise_exception=True)
 def farmacia_g(request):
     if request.method == 'POST':
         medicamento_id = request.POST.get('medicamento')
@@ -199,48 +355,41 @@ def farmacia_g(request):
             Lote.objects.create(
                 id=lote_id, medicamento=medicamento, lote_codigo=lote_codigo,
                 existencia=int(existencia), presentacion=presentacion,
-                fecha_caducidad=date.today() + timedelta(days=365), cpm=0
+                fecha_caducidad=date.today() + timedelta(days=365)
             )
             return redirect('farmacia_g')
 
-    lotes = (
-        Lote.objects
-        .select_related('medicamento', 'presentacion')
-        .annotate(
-            costo_total=ExpressionWrapper(
-                F('existencia') * F('costo_unitario'),
-                output_field=DecimalField(max_digits=14, decimal_places=2)
-            )
-        )
-        .order_by('fecha_caducidad')
+    lotes_qs = _consulta_lotes_ordenada()
+    pagina_lotes = _pagina(lotes_qs, request)
+    lotes_con_dias = _filas_lotes(pagina_lotes)
+    hoy = timezone.localdate()
+    limite_amarillo = hoy + timedelta(days=180)
+    limite_verde = hoy + timedelta(days=365)
+    resumen = lotes_qs.aggregate(
+        vigentes=Count('id', filter=Q(fecha_caducidad__gt=limite_verde)),
+        por_vencer=Count(
+            'id',
+            filter=Q(
+                fecha_caducidad__gte=limite_amarillo,
+                fecha_caducidad__lte=limite_verde,
+            ),
+        ),
+        criticos=Count('id', filter=Q(fecha_caducidad__lt=limite_amarillo)),
     )
 
     presentaciones = Presentacion.objects.all()
-    hoy = date.today()
-    lotes_con_dias = []
-    vigentes = por_vencer = criticos = 0
-
-    for lote in lotes:
-        dias = (lote.fecha_caducidad - hoy).days
-        lote.dias_para_caducidad = dias
-        lotes_con_dias.append(lote)
-        if dias > 365:
-            vigentes += 1
-        elif dias >= 180:
-            por_vencer += 1
-        else:
-            criticos += 1
-
     medicamentos = Medicamento.objects.filter(activo=True)
-    es_admin = request.user.is_superuser or request.user.rol == 'JEFE_FARMACIA'
+    es_admin = request.user.has_perm('farmacia.manage_lotes')
 
     context = {
         'lotes': lotes_con_dias,
+        'pagina_lotes': pagina_lotes,
+        'total_lotes': pagina_lotes.paginator.count,
         'medicamentos': medicamentos,
         'presentaciones': presentaciones,
-        'vigentes': vigentes,
-        'por_vencer': por_vencer,
-        'criticos': criticos,
+        'vigentes': resumen['vigentes'],
+        'por_vencer': resumen['por_vencer'],
+        'criticos': resumen['criticos'],
         'es_admin': es_admin,
     }
     return render(request, 'farmacia_g.html', context)
@@ -266,88 +415,107 @@ def guardar_descripcion(request):
 
 @login_required(login_url='login')
 @require_http_methods(['GET'])
-@group_required('Farmacéutico', 'Jefe de Farmacia', 'Enfermero', 'Jefe de Enfermería')
-@permission_required('farmacia.view_lote', raise_exception=True)
+@permission_required('farmacia.view_inventario_general', raise_exception=True)
 def inventario_general(request):
     """Vista de inventario general - suma de existencias por medicamento"""
     busqueda = request.GET.get('busqueda', '').strip()
-    inventario = Lote.objects.values(
-        'medicamento__id', 'medicamento__clave', 'medicamento__descripcion',
-    ).annotate(
-        existencia_total=Sum('existencia'),
-        cpm_medicamento=Coalesce(
-            F('medicamento__cpm_medicamento__valor'),
-            Value(0), output_field=IntegerField()
-        )
-    ).order_by('medicamento__descripcion')
-
-    if busqueda:
-        inventario = inventario.filter(
-            Q(medicamento__descripcion__icontains=busqueda) |
-            Q(medicamento__clave__icontains=busqueda)
-        )
-
-    excedentes = stock_adecuado = stock_bajo = desabasto = 0
-    inventario_con_porcentaje = []
-    for item in inventario:
-        existencia = item['existencia_total']
-        cpm = item['cpm_medicamento']
-        indicadores = calcular_estado_inventario(existencia, cpm)
-        item.update(indicadores)
-        if indicadores['estado'] == 'excedente':
-            excedentes += 1
-        elif indicadores['estado'] == 'adecuado':
-            stock_adecuado += 1
-        elif indicadores['estado'] == 'bajo':
-            stock_bajo += 1
-        else:
-            desabasto += 1
-        inventario_con_porcentaje.append(item)
+    clave = request.GET.get('clave', '').strip()
+    descripcion = request.GET.get('descripcion', '').strip()
+    puede_ver_indicadores = mostrar_indicadores_farmacia(request.user)
+    estado = request.GET.get('estado', '').strip() if puede_ver_indicadores else ''
+    inventario_qs = _consulta_inventario_general(
+        busqueda, clave, descripcion, estado
+    )
+    # La consulta agregada ya filtra por estado; contar con iterador evita la
+    # limitación de MySQL al envolver HAVING y mantiene el resultado exacto.
+    inventario = _filtrar_estado_inventario(inventario_qs, estado)
+    total_medicamentos = (
+        len(inventario) if estado else sum(1 for _ in inventario_qs.iterator())
+    )
+    pagina_inventario = _pagina(inventario, request, total_medicamentos)
+    inventario_con_porcentaje = _filas_inventario_general(pagina_inventario)
+    resumen = {'excedente': 0, 'adecuado': 0, 'bajo': 0, 'desabasto': 0}
+    # Se recorren datos mínimos para mantener las tarjetas completas, sin
+    # renderizar ni transmitir miles de filas al navegador.
+    if puede_ver_indicadores:
+        for item in (inventario if estado else inventario_qs.iterator()):
+            resumen[calcular_estado_inventario(
+                item['existencia_total'], item['cpm_medicamento']
+            )['estado']] += 1
+    filtros_get = request.GET.copy()
+    filtros_get.pop('page', None)
+    puede_eliminar_medicamento = request.user.has_perm('farmacia.delete_medicamento')
 
     context = {
         'inventario': inventario_con_porcentaje,
+        'pagina_inventario': pagina_inventario,
         'busqueda_actual': busqueda,
-        'total_medicamentos': len(inventario_con_porcentaje),
-        'excedentes': excedentes,
-        'stock_adecuado': stock_adecuado,
-        'stock_bajo': stock_bajo,
-        'desabasto': desabasto,
+        'filtro_clave': clave,
+        'filtro_descripcion': descripcion,
+        'filtro_estado': estado,
+        'filtros_query': filtros_get.urlencode(),
+        'total_medicamentos': total_medicamentos,
+        'excedentes': resumen['excedente'],
+        'stock_adecuado': resumen['adecuado'],
+        'stock_bajo': resumen['bajo'],
+        'desabasto': resumen['desabasto'],
+        'solo_lectura': not request.user.has_perm('farmacia.manage_lotes'),
+        'puede_exportar_inventario': request.user.has_perm('farmacia.export_reportes'),
+        'puede_eliminar_medicamento': puede_eliminar_medicamento,
+        'mostrar_indicadores_farmacia': puede_ver_indicadores,
+        'columnas_inventario_general': 3 + (2 if puede_ver_indicadores else 0) + (
+            1 if puede_eliminar_medicamento else 0
+        ),
     }
     return render(request, 'inv_gene_f.html', context)
 
 
-@require_http_methods(['POST'])
-@login_required
-@permission_required('farmacia.change_cpmmedicamento', raise_exception=True)
-def editar_cpm_medicamento(request):
-    try:
-        data = json.loads(request.body)
-        medicamento_id = data.get('medicamento_id')
-        nuevo_cpm = data.get('cpm')
-        if not medicamento_id or nuevo_cpm is None:
-            return JsonResponse({'error': 'Datos incompletos'}, status=400)
-        try:
-            nuevo_cpm = int(nuevo_cpm)
-            if nuevo_cpm < 0:
-                return JsonResponse({'error': 'El CPM no puede ser negativo'}, status=400)
-        except ValueError:
-            return JsonResponse({'error': 'El CPM debe ser un número válido'}, status=400)
+@login_required(login_url='login')
+@require_http_methods(['GET'])
+@permission_required('farmacia.view_inventario_general', raise_exception=True)
+def inventario_general_pagina(request):
+    """Entrega el siguiente bloque HTML para el desplazamiento infinito."""
+    busqueda = request.GET.get('busqueda', '').strip()
+    clave = request.GET.get('clave', '').strip()
+    descripcion = request.GET.get('descripcion', '').strip()
+    puede_ver_indicadores = mostrar_indicadores_farmacia(request.user)
+    estado = request.GET.get('estado', '').strip() if puede_ver_indicadores else ''
+    inventario_qs = _consulta_inventario_general(
+        busqueda, clave, descripcion, estado
+    )
+    inventario = _filtrar_estado_inventario(inventario_qs, estado)
+    pagina = _pagina(
+        inventario, request,
+        len(inventario) if estado else sum(1 for _ in inventario_qs.iterator()),
+    )
+    puede_eliminar_medicamento = request.user.has_perm('farmacia.delete_medicamento')
+    response = render(request, 'partials/inventario_general_filas.html', {
+        'inventario': _filas_inventario_general(pagina),
+        'puede_eliminar_medicamento': puede_eliminar_medicamento,
+        'mostrar_indicadores_farmacia': puede_ver_indicadores,
+        'columnas_inventario_general': 3 + (2 if puede_ver_indicadores else 0) + (
+            1 if puede_eliminar_medicamento else 0
+        ),
+    })
+    response['X-Has-Next'] = str(pagina.has_next()).lower()
+    response['X-Next-Page'] = str(pagina.next_page_number()) if pagina.has_next() else ''
+    return response
 
-        medicamento = Medicamento.objects.get(id=medicamento_id)
-        cpm_obj, created = CPMMedicamento.objects.get_or_create(
-            medicamento=medicamento,
-            defaults={'valor': nuevo_cpm, 'actualizado_por': request.user}
-        )
-        if not created:
-            cpm_obj.valor = nuevo_cpm
-            cpm_obj.actualizado_por = request.user
-            cpm_obj.save()
 
-        return JsonResponse({'success': True, 'message': 'CPM actualizado correctamente', 'nuevo_cpm': nuevo_cpm})
-    except Medicamento.DoesNotExist:
-        return JsonResponse({'error': 'Medicamento no encontrado'}, status=404)
-    except Exception as e:
-        return JsonResponse({'error': str(e)}, status=500)
+@never_cache
+@login_required(login_url='login')
+@require_http_methods(['GET'])
+@permission_required('farmacia.manage_lotes', raise_exception=True)
+def inventario_lotes_pagina(request):
+    """Entrega lotes adicionales manteniendo la prioridad del semáforo."""
+    pagina = _pagina(_consulta_lotes_ordenada(), request)
+    response = render(request, 'partials/inventario_lotes_filas.html', {
+        'lotes': _filas_lotes(pagina),
+        'es_admin': request.user.has_perm('farmacia.manage_lotes'),
+    })
+    response['X-Has-Next'] = str(pagina.has_next()).lower()
+    response['X-Next-Page'] = str(pagina.next_page_number()) if pagina.has_next() else ''
+    return response
 
 
 @login_required
@@ -368,14 +536,6 @@ def eliminar_lote(request, lote_id):
         return JsonResponse({'success': True, 'mensaje': f'Lote {lote.lote_codigo} eliminado correctamente'})
     except Exception as e:
         return JsonResponse({'success': False, 'tipo': 'error_sistema', 'error': 'Error del sistema', 'detalle': str(e)}, status=500)
-
-
-@login_required
-@require_http_methods(['POST'])
-@permission_required('farmacia.change_cpmmedicamento', raise_exception=True)
-def actualizar_cpm(request):
-    """Alias de editar_cpm_medicamento para compatibilidad con URLs existentes"""
-    return editar_cpm_medicamento(request)
 
 
 @login_required
@@ -480,10 +640,10 @@ def buscar_catalogo_antibiotico(request):
 
 @login_required
 @require_http_methods(['GET'])
-@group_required('Farmacéutico', 'Jefe de Farmacia', 'Enfermero', 'Jefe de Enfermería')
-@permission_required('farmacia.view_lote', raise_exception=True)
+@permission_required('farmacia.view_inventario_antibioticos', raise_exception=True)
 def inventario_antibioticos(request):
     hoy = timezone.now().date()
+    puede_ver_indicadores = mostrar_indicadores_farmacia(request.user)
 
     mes_param = request.GET.get('mes')
     if mes_param:
@@ -499,27 +659,28 @@ def inventario_antibioticos(request):
     else:
         siguiente_mes = fecha_inicio.replace(month=fecha_inicio.month + 1, day=1)
 
-    antibioticos_qs = (
-        Medicamento.objects
-        .filter(es_antibiotico=True, activo=True)
-        .order_by('descripcion')
-    )
+    antibioticos_qs = _consulta_antibioticos()
 
     consumos_map = _consumo_antibioticos_por_medicamento(
         fecha_inicio, siguiente_mes
     )
 
-    antibioticos = []
-    total_access = 0
-    total_watch = 0
-    total_reserve = 0
+    pagina_antibioticos = _pagina(antibioticos_qs, request)
+    antibioticos = _filas_antibioticos(pagina_antibioticos.object_list, consumos_map)
+    resumen_categorias = {
+        fila['categoria_aware']: fila['total']
+        for fila in antibioticos_qs.values('categoria_aware').annotate(total=Count('id'))
+    }
     totales_ddd = {
         'Access': Decimal('0'),
         'Watch': Decimal('0'),
         'Reserve': Decimal('0'),
     }
 
-    for med in antibioticos_qs:
+    # El resumen usa sólo los campos necesarios; las filas pesadas quedan paginadas.
+    for med in antibioticos_qs.only(
+        'id', 'categoria_aware', 'gramos_por_pieza', 'valor_atc'
+    ).iterator():
         gramos_por_pieza = med.gramos_por_pieza or Decimal('0')
         valor_atc = med.valor_atc or Decimal('0')
         consumo_total = consumos_map.get(med.id, 0)
@@ -532,28 +693,8 @@ def inventario_antibioticos(request):
 
         aware = (med.categoria_aware or '').strip()
 
-        if aware == 'Access':
-            total_access += 1
-        elif aware == 'Watch':
-            total_watch += 1
-        elif aware == 'Reserve':
-            total_reserve += 1
-
         if aware in totales_ddd:
             totales_ddd[aware] += ddd_consumidas
-
-        antibioticos.append({
-            'id': med.id,
-            'clave': med.clave,
-            'descripcion': med.descripcion,
-            'via_administracion': med.via_administracion or '',
-            'codigo_atc': med.codigo_atc or '',
-            'aware': aware or 'N/A',
-            'gramos_por_pieza': gramos_por_pieza,
-            'valor_atc': valor_atc,
-            'consumo_total': consumo_total,
-            'ddd_consumidas': round(ddd_consumidas, 2),
-        })
 
     resumen_aware, total_ddd_antibioticos = _resumen_ddd_aware(totales_ddd)
     datos_grafica_aware = {
@@ -565,19 +706,59 @@ def inventario_antibioticos(request):
     context = {
         'user': request.user,
         'antibioticos': antibioticos,
-        'total_antibioticos': len(antibioticos),
-        'total_access': total_access,
-        'total_watch': total_watch,
-        'total_reserve': total_reserve,
+        'pagina_antibioticos': pagina_antibioticos,
+        'total_antibioticos': pagina_antibioticos.paginator.count,
+        'total_access': resumen_categorias.get('Access', 0),
+        'total_watch': resumen_categorias.get('Watch', 0),
+        'total_reserve': resumen_categorias.get('Reserve', 0),
         'resumen_aware': resumen_aware,
         'total_ddd_antibioticos': total_ddd_antibioticos,
         'datos_grafica_aware': datos_grafica_aware,
         'mes_actual': fecha_inicio.strftime('%Y-%m'),
         'fecha_inicio': fecha_inicio,
         'fecha_fin': siguiente_mes,
+        'solo_lectura': not request.user.has_perm('farmacia.manage_lotes'),
+        'puede_exportar_inventario': request.user.has_perm('farmacia.export_reportes'),
+        'mostrar_indicadores_farmacia': puede_ver_indicadores,
+        'columnas_inventario_antibioticos': 5 + (
+            4 if puede_ver_indicadores else 0
+        ),
     }
 
     return render(request, 'inventario_antibioticos.html', context)
+
+
+@login_required
+@require_http_methods(['GET'])
+@permission_required('farmacia.view_inventario_antibioticos', raise_exception=True)
+def inventario_antibioticos_pagina(request):
+    """Carga el siguiente bloque de antibióticos en el orden AWaRe."""
+    hoy = timezone.localdate()
+    try:
+        fecha_inicio = datetime.strptime(
+            request.GET.get('mes', hoy.strftime('%Y-%m')), '%Y-%m'
+        ).date().replace(day=1)
+    except ValueError:
+        fecha_inicio = hoy.replace(day=1)
+    siguiente_mes = (
+        fecha_inicio.replace(year=fecha_inicio.year + 1, month=1, day=1)
+        if fecha_inicio.month == 12
+        else fecha_inicio.replace(month=fecha_inicio.month + 1, day=1)
+    )
+    pagina = _pagina(_consulta_antibioticos(), request)
+    response = render(request, 'partials/inventario_antibioticos_filas.html', {
+        'antibioticos': _filas_antibioticos(
+            pagina.object_list,
+            _consumo_antibioticos_por_medicamento(fecha_inicio, siguiente_mes),
+        ),
+        'mostrar_indicadores_farmacia': mostrar_indicadores_farmacia(request.user),
+        'columnas_inventario_antibioticos': 5 + (
+            4 if mostrar_indicadores_farmacia(request.user) else 0
+        ),
+    })
+    response['X-Has-Next'] = str(pagina.has_next()).lower()
+    response['X-Next-Page'] = str(pagina.next_page_number()) if pagina.has_next() else ''
+    return response
 
     
 @login_required
@@ -713,13 +894,13 @@ def exportar_inventario_antibioticos_excel(request):
         worksheet = workbook.add_worksheet('Antibioticos')
 
         header_format = workbook.add_format({
-            'bg_color': '#8B0000', 'font_color': 'white', 'bold': True,
+            'bg_color': '#10493E', 'font_color': 'white', 'bold': True,
             'align': 'center', 'valign': 'vcenter', 'border': 1,
             'font_size': 11, 'text_wrap': True
         })
 
         title_format = workbook.add_format({
-            'bg_color': '#8B0000', 'font_color': 'white', 'bold': True,
+            'bg_color': '#10493E', 'font_color': 'white', 'bold': True,
             'align': 'center', 'valign': 'vcenter', 'font_size': 14
         })
 
@@ -795,9 +976,10 @@ def exportar_inventario_antibioticos_excel(request):
         logo_path = os.path.join(
             settings.BASE_DIR, 'farmacia', 'static', 'farmacia', 'img', 'logo.jpg'
         )
+        worksheet.set_row_pixels(0, 107)
         if os.path.exists(logo_path):
             try:
-                worksheet.insert_image('A1', logo_path, {'x_scale': 0.8, 'y_scale': 0.8})
+                worksheet.insert_image('A1', logo_path, {'x_scale': 0.6, 'y_scale': 0.6})
             except Exception:
                 pass
 
@@ -1147,7 +1329,7 @@ def _exportar_inventario_antibioticos_pdf(
         )
 
         tabla.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#8B0000")),
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#10493E")),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
             ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
             ('VALIGN', (0, 0), (-1, -1), 'TOP'),

@@ -16,6 +16,24 @@ logger = logging.getLogger(__name__)
 # Create your models here.
 
 
+class Servicio(models.Model):
+    """Catálogo de las áreas clínicas que pueden solicitar colectivos."""
+
+    nombre = models.CharField(max_length=100, unique=True)
+    activo = models.BooleanField(default=True, help_text='Solo los servicios activos aparecen al crear colectivos nuevos.',)
+    orden = models.PositiveSmallIntegerField(default=0)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Servicio de Enfermería'
+        verbose_name_plural = 'Servicios de Enfermería'
+        ordering = ('orden', 'nombre')
+
+    def __str__(self):
+        return self.nombre
+
+
 class Colectivo(models.Model):
     """
     Solicitud de medicamentos de Enfermería a Farmacia
@@ -29,92 +47,31 @@ class Colectivo(models.Model):
         ('CANCELADO', 'Cancelado'),
     )
     
-    # ✅ NUEVO: Tipo de colectivo
     TIPO_COLECTIVO = (
         ('PACIENTE', 'Colectivo para Paciente'),
         ('STOCK', 'Colectivo para Stock'),
     )
-    
-    # ✅ NUEVO: Turnos (solo para stock)
+
     TURNOS = (
         ('MATUTINO', 'Matutino'),
         ('VESPERTINO', 'Vespertino'),
         ('NOCTURNO', 'Nocturno'),
     )
     
-    # Identificación
     folio = models.CharField(max_length=50, unique=True, editable=False)
-    
-    # ✅ NUEVO: Tipo de colectivo
-    tipo_colectivo = models.CharField(
-        max_length=20,
-        choices=TIPO_COLECTIVO,
-        default='PACIENTE',
-        verbose_name='Tipo de Colectivo'
-    )
-    
-    # ===== DATOS PARA COLECTIVO DE PACIENTE =====
-    paciente = models.ForeignKey(
-        Paciente,
-        on_delete=models.PROTECT,
-        related_name='colectivos',
-        null=True,  # ✅ Ahora puede ser NULL si es tipo STOCK
-        blank=True
-    )
-    numero_cama = models.CharField(
-        max_length=20,
-        blank=True,  # ✅ Solo requerido para tipo PACIENTE
-        null=True
-    )
-    
-    # ===== DATOS COMUNES A AMBOS TIPOS =====
-    servicio = models.CharField(
-        max_length=100,
-        help_text="Ej: Urgencias, Piso 2, UCI, Quirófano"
-    )
-    
-    # ===== DATOS PARA COLECTIVO DE STOCK =====
-    turno = models.CharField(
-        max_length=20,
-        choices=TURNOS,
-        blank=True,  # ✅ Solo requerido para tipo STOCK
-        null=True,
-        verbose_name='Turno Solicitante'
-    )
-    
-    # ===== RELACIONES =====
-    enfermero_solicitante = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
-        related_name='colectivos_solicitados',
-        limit_choices_to={'rol': 'ENFERMERIA'}
-    )
-    farmaceutico_asignado = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name='colectivos_atendidos',
-        limit_choices_to={'rol': 'FARMACIA'}
-    )
-    
-    # ===== FECHAS Y ESTADO =====
+    tipo_colectivo = models.CharField(max_length=20, choices=TIPO_COLECTIVO, default='PACIENTE', verbose_name='Tipo de Colectivo')
+    paciente = models.ForeignKey(Paciente, on_delete=models.PROTECT, related_name='colectivos', null=True, blank=True)
+    numero_cama = models.CharField(max_length=20, blank=True, null=True)
+    servicio = models.ForeignKey(Servicio, on_delete=models.PROTECT, related_name='colectivos', help_text='Servicio clínico que solicita el colectivo.',)
+    turno = models.CharField(max_length=20, choices=TURNOS, blank=True, null=True, verbose_name='Turno Solicitante')
+    enfermero_solicitante = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='colectivos_solicitados', limit_choices_to={'rol': 'ENFERMERIA'})
+    farmaceutico_asignado = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='colectivos_atendidos', limit_choices_to={'rol': 'FARMACIA'})
     fecha_solicitud = models.DateTimeField(auto_now_add=True)
     fecha_respuesta_farmacia = models.DateTimeField(null=True, blank=True)
     fecha_completado = models.DateTimeField(null=True, blank=True)
     estado = models.CharField(max_length=20, choices=ESTADOS, default='PENDIENTE')
-    
-    # ===== OBSERVACIONES =====
-    observaciones_enfermeria = models.TextField(
-        blank=True,
-        help_text="Indicaciones especiales"
-    )
-    respuesta_farmacia = models.TextField(
-        blank=True,
-        help_text="Comentarios sobre disponibilidad"
-    )
-    
-    # ===== METADATA =====
+    observaciones_enfermeria = models.TextField(blank=True, help_text="Indicaciones especiales")
+    respuesta_farmacia = models.TextField(blank=True, help_text="Comentarios sobre disponibilidad")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     
@@ -202,44 +159,13 @@ class ColectivoMedicamento(models.Model):
     """
     Medicamentos incluidos en un colectivo
     """
-    colectivo = models.ForeignKey(
-        Colectivo, 
-        on_delete=models.CASCADE, 
-        related_name='medicamentos'  # ← Este es el nombre correcto
-    )
-    medicamento = models.ForeignKey(
-        'farmacia.Medicamento',  # ← Mejor usar string para evitar imports circulares
-        on_delete=models.PROTECT
-    )
-    
-    cantidad_solicitada = models.PositiveIntegerField(
-        verbose_name='Cantidad Solicitada',
-        validators=[MinValueValidator(1)]
-    )
-    cantidad_surtida = models.PositiveIntegerField(
-        default=0,
-        verbose_name='Cantidad Surtida',
-        validators=[MinValueValidator(0)]
-    )
-    
-    disponible = models.BooleanField(
-        default=True,
-        verbose_name='Disponible en Farmacia',
-        help_text="¿Farmacia tiene este medicamento?"
-    )
-    
-    # ✅ Mantener ambos campos de comentarios por si acaso
-    observaciones = models.TextField(
-        blank=True,
-        verbose_name='Observaciones',
-        help_text="Comentarios generales sobre este medicamento"
-    )
-    comentario_farmacia = models.TextField(
-        blank=True,
-        verbose_name='Comentario de Farmacia',
-        help_text="Ej: Stock insuficiente, cambiar por..."
-    )
-    
+    colectivo = models.ForeignKey(Colectivo,  on_delete=models.CASCADE,  related_name='medicamentos')
+    medicamento = models.ForeignKey( 'farmacia.Medicamento', on_delete=models.PROTECT)
+    cantidad_solicitada = models.PositiveIntegerField(verbose_name='Cantidad Solicitada', validators=[MinValueValidator(1)])
+    cantidad_surtida = models.PositiveIntegerField(default=0, verbose_name='Cantidad Surtida', validators=[MinValueValidator(0)])
+    disponible = models.BooleanField(default=True, verbose_name='Disponible en Farmacia', help_text="¿Farmacia tiene este medicamento?")
+    observaciones = models.TextField(blank=True, verbose_name='Observaciones', help_text="Comentarios generales sobre este medicamento")
+    comentario_farmacia = models.TextField( blank=True, verbose_name='Comentario de Farmacia', help_text="Ej: Stock insuficiente, cambiar por...")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     
@@ -608,13 +534,21 @@ def enviar_notificacion_colectivo(colectivo):
     </html>
     """
     
+    destinatario = getattr(settings, 'CORREO_FARMACIA', '').strip()
+    if not destinatario:
+        logger.warning(
+            'Colectivo %s creado sin correo de farmacia configurado.',
+            colectivo.folio,
+        )
+        return
+
     # Enviar correo
     try:
         msg = EmailMultiAlternatives(
             asunto,
             mensaje_texto,
             settings.DEFAULT_FROM_EMAIL,
-            ['HMICFarmacia@gmail.com']  # ← Cambia por el correo de farmacia
+            [destinatario],
         )
         msg.attach_alternative(mensaje_html, "text/html")
         msg.send()

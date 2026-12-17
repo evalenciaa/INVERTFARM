@@ -18,6 +18,14 @@ class RecetaForm(forms.ModelForm):
 class CambioContrasenaObligatorioForm(SetPasswordForm):
     """Evita reutilizar la contraseña temporal entregada por TI."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for nombre in ('new_password1', 'new_password2'):
+            self.fields[nombre].widget.attrs.update({
+                'class': 'form-control',
+                'autocomplete': 'new-password',
+            })
+
     def clean(self):
         cleaned_data = super().clean()
         password = cleaned_data.get('new_password2')

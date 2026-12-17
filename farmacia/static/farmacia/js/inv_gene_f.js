@@ -44,7 +44,7 @@ function mostrarMenuExportacion() {
     const menuHTML = `
         <div id="menu-exportacion" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); 
                 background: white; padding: 20px; border-radius: 8px; box-shadow: 0 0 15px rgba(0,0,0,0.2); z-index: 1000;">
-            <h3 style="margin-top: 0; color: #750000;">Exportar Inventario</h3>
+            <h3 style="margin-top: 0; color: #10493E;">Exportar Inventario</h3>
             <button id="btn-exportar-excel" class="btn-exportar-option">
                 <i class="fas fa-file-excel"></i> Exportar a Excel
             </button>
@@ -62,8 +62,14 @@ function mostrarMenuExportacion() {
     document.body.insertAdjacentHTML('beforeend', menuHTML);
     
     // Event listeners para los botones del menú
-    document.getElementById('btn-exportar-excel').addEventListener('click', exportarAExcel);
-    document.getElementById('btn-exportar-pdf').addEventListener('click', exportarAPDF);
+    document.getElementById('btn-exportar-excel').addEventListener('click', () => {
+        cerrarMenuExportacion();
+        descargarExcelGeneral();
+    });
+    document.getElementById('btn-exportar-pdf').addEventListener('click', () => {
+        cerrarMenuExportacion();
+        descargarPDFGeneral();
+    });
     document.getElementById('btn-cancelar-export').addEventListener('click', cerrarMenuExportacion);
     document.getElementById('overlay-export').addEventListener('click', cerrarMenuExportacion);
 }
@@ -82,7 +88,7 @@ function mostrarMensajeSinResultados() {
         mensaje = document.createElement('tr');
         mensaje.id = 'mensaje-sin-resultados';
         mensaje.innerHTML = `
-            <td colspan="3" style="text-align: center; padding: 20px; color: #750000;">
+            <td colspan="3" style="text-align: center; padding: 20px; color: #10493E;">
                 No se encontraron medicamentos que coincidan con la búsqueda
             </td>
         `;
@@ -166,7 +172,7 @@ function exportarAPDF() {
 
       // Título del documento
       doc.setFontSize(18);
-      doc.setTextColor(117, 0, 0); // Color vino
+      doc.setTextColor(16, 73, 62); // Color institucional
       doc.text('Inventario General de Farmacia', 14, 15);
       doc.setFontSize(12);
       doc.setTextColor(0, 0, 0);
@@ -234,7 +240,7 @@ function exportarAPDF() {
         
         // Estilos del encabezado
         headStyles: {
-          fillColor: [117, 0, 0], // Color vino
+          fillColor: [16, 73, 62], // Color institucional
           textColor: 255,
           fontStyle: 'bold',
           halign: 'center',
@@ -271,279 +277,6 @@ function exportarAPDF() {
   document.head.appendChild(script);
 }
 
-
-
-// En inv_gene_f.js - agregar funciones para editar CPM
-function actualizarCPM(elemento) {
-  const medicamentoId = elemento.getAttribute('data-medicamento-id');
-
-  // Si tu CPM es un <input>, usa .value; si es contenteditable, usa textContent
-  const nuevoCPMStr = (elemento.value !== undefined ? elemento.value : elemento.textContent).trim();
-
-  if (!/^\d+$/.test(nuevoCPMStr)) {
-    alert('El CPM debe ser un número entero');
-    if (elemento.value !== undefined) elemento.value = elemento.dataset.valorAnterior || '0';
-    else elemento.textContent = elemento.dataset.valorAnterior || '0';
-    return;
-  }
-
-  const cpmNum = parseInt(nuevoCPMStr, 10);
-  if (cpmNum < 0) {
-    alert('El CPM no puede ser negativo');
-    if (elemento.value !== undefined) elemento.value = elemento.dataset.valorAnterior || '0';
-    else elemento.textContent = elemento.dataset.valorAnterior || '0';
-    return;
-  }
-
-  const valorAnterior = elemento.dataset.valorAnterior || '0';
-
-  // Loading
-  if (elemento.value !== undefined) elemento.disabled = true;
-  else elemento.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
-
-  const csrfToken = getCSRFToken();
-
-  fetch('/editar-cpm/', {   // ruta existente en tu urls.py [file:52]
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(csrfToken ? { 'X-CSRFToken': csrfToken } : {})
-    },
-    body: JSON.stringify({
-      // manda ambos por compatibilidad, y en backend lees el que tengas
-      medicamento_id: medicamentoId,
-      medicamentoid: medicamentoId,
-      cpm: cpmNum
-    })
-  })
-  .then(async (response) => {
-    // si Django bloquea (403) devuelve HTML y esto revienta si haces response.json() directo
-    const text = await response.text();
-    try { return JSON.parse(text); } catch { throw new Error(text); }
-  })
-  .then(data => {
-    if (data.success) {
-      const nuevo = (data.nuevo_cpm ?? data.nuevocpm ?? cpmNum).toString();
-
-      if (elemento.value !== undefined) {
-        elemento.value = nuevo;
-        elemento.disabled = false;
-      } else {
-        elemento.textContent = nuevo;
-      }
-
-      elemento.dataset.valorAnterior = nuevo;
-
-      if (typeof actualizarEstadoAlerta === 'function') {
-        actualizarEstadoAlerta(medicamentoId, cpmNum);
-      }
-      if (typeof mostrarMensajeTemporal === 'function') {
-        mostrarMensajeTemporal('CPM actualizado correctamente', 'success');
-      }
-    } else {
-      alert('Error: ' + (data.error || 'No se pudo actualizar el CPM'));
-      if (elemento.value !== undefined) {
-        elemento.value = valorAnterior;
-        elemento.disabled = false;
-      } else {
-        elemento.textContent = valorAnterior;
-      }
-    }
-  })
-  .catch(error => {
-    console.error('Error:', error);
-    alert('Error al actualizar el CPM');
-
-    if (elemento.value !== undefined) {
-      elemento.value = valorAnterior;
-      elemento.disabled = false;
-    } else {
-      elemento.textContent = valorAnterior;
-    }
-  });
-}
-
-function actualizarEstadoAlerta(medicamentoId, nuevoCPM) {
-    const fila = document.querySelector(`tr[data-medicamento-id="${medicamentoId}"]`);
-    if (!fila) return;
-
-    const existencia = Math.max(parseInt(fila.dataset.existencia, 10) || 0, 0);
-    const cpm = Math.max(parseInt(nuevoCPM, 10) || 0, 0);
-    const stockMaximo = (cpm * 2) + 10;
-    const excedente = Math.max(existencia - stockMaximo, 0);
-    const porcentaje = Math.round((existencia / stockMaximo) * 1000) / 10;
-    let estado, clase, icono, titulo;
-
-    if (existencia === 0) {
-        estado = 'desabasto';
-        clase = 'badge-critico';
-        icono = 'fa-times-circle';
-        titulo = 'Desabasto';
-    } else if (existencia < cpm) {
-        estado = 'bajo';
-        clase = 'badge-bajo';
-        icono = 'fa-exclamation-triangle';
-        titulo = 'Stock bajo';
-    } else if (existencia <= stockMaximo) {
-        estado = 'adecuado';
-        clase = 'badge-adecuado';
-        icono = 'fa-check-circle';
-        titulo = 'Stock adecuado';
-    } else {
-        estado = 'excedente';
-        clase = 'badge-excedente';
-        icono = 'fa-boxes-stacked';
-        titulo = `Excedente: ${excedente}`;
-    }
-
-    fila.dataset.cpm = cpm;
-    fila.dataset.stockMaximo = stockMaximo;
-    fila.dataset.excedente = excedente;
-    fila.dataset.porcentaje = porcentaje;
-    fila.dataset.estado = estado;
-
-    const badgeExistencia = fila.querySelector('.badge-existencia');
-    if (badgeExistencia) {
-        badgeExistencia.classList.remove(
-            'badge-critico', 'badge-bajo', 'badge-adecuado', 'badge-excedente'
-        );
-        badgeExistencia.classList.add(clase);
-    }
-
-    const celdaEstado = fila.querySelector('td:nth-child(5)');
-    if (celdaEstado) {
-        celdaEstado.innerHTML = `
-            <span class="badge ${clase}">
-                <i class="fas ${icono}"></i>
-                <span class="estado-contenido">
-                    <strong>${titulo}</strong>
-                    <small>${porcentaje}% de máx. ${stockMaximo}</small>
-                </span>
-            </span>
-        `;
-    }
-}
-
-function getCSRFToken() {
-  // 1) Preferido: token renderizado por Django en el HTML
-  const input = document.querySelector('[name=csrfmiddlewaretoken]');
-  if (input && input.value) return input.value;
-
-  // 2) Fallback: cookie csrftoken
-  const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
-  return match ? decodeURIComponent(match[1]) : '';
-}
-
-
-function mostrarMensajeTemporal(mensaje, tipo = 'info') {
-    const div = document.createElement('div');
-    div.className = `mensaje-flash mensaje-${tipo}`;
-    div.textContent = mensaje;
-    div.style.cssText = `
-        position: fixed;
-        top: 20px;
-        right: 20px;
-        padding: 15px;
-        border-radius: 5px;
-        color: white;
-        z-index: 10000;
-        font-weight: bold;
-    `;
-    
-    if (tipo === 'success') {
-        div.style.background = '#4CAF50';
-    } else if (tipo === 'error') {
-        div.style.background = '#F44336';
-    } else {
-        div.style.background = '#2196F3';
-    }
-    
-    document.body.appendChild(div);
-    
-    setTimeout(() => {
-        div.remove();
-    }, 3000);
-}
-
-// Agregar event listeners para los botones de edición
-document.addEventListener('DOMContentLoaded', function() {
-    document.querySelectorAll('.btn-editar-cpm').forEach(btn => {
-        btn.addEventListener('click', function() {
-            const medicamentoId = this.getAttribute('data-medicamento-id');
-            const celdaCPM = document.querySelector(`.cpm-editable[data-medicamento-id="${medicamentoId}"]`);
-            if (celdaCPM) {
-                celdaCPM.focus();
-                // Seleccionar todo el texto para facilitar la edición
-                const range = document.createRange();
-                range.selectNodeContents(celdaCPM);
-                const selection = window.getSelection();
-                selection.removeAllRanges();
-                selection.addRange(range);
-            }
-        });
-    });
-    
-    // Guardar valor anterior al hacer focus
-    document.querySelectorAll('.cpm-editable').forEach(elemento => {
-        elemento.addEventListener('focus', function() {
-            this.dataset.valorAnterior = this.textContent;
-        });
-    });
-});
-
-
-// ===== EDITAR CPM =====
-function editarMedicamento(medicamentoId, clave, descripcion, cpmActual) {
-    document.getElementById('edit-medicamento-id').value = medicamentoId;
-    document.getElementById('edit-medicamento-nombre').textContent = `${clave} - ${descripcion}`;
-    document.getElementById('edit-cpm-input').value = cpmActual;
-    
-    document.getElementById('modal-overlay-editar').style.display = 'block';
-    document.getElementById('modal-editar-cpm').style.display = 'flex';
-}
-
-function cerrarModalEditarCPM() {
-    document.getElementById('modal-overlay-editar').style.display = 'none';
-    document.getElementById('modal-editar-cpm').style.display = 'none';
-}
-
-function guardarCPM() {
-  const medicamentoId = document.getElementById('edit-medicamento-id').value;
-  const cpmValor = document.getElementById('edit-cpm-input').value || '0';
-
-  const tokenInput = document.querySelector('[name=csrfmiddlewaretoken]');
-  const csrfToken = tokenInput ? tokenInput.value : '';
-
-  fetch('/actualizar_cpm/', {          // <- URL correcta [file:52]
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRFToken': csrfToken
-    },
-    body: JSON.stringify({
-      medicamento_id: medicamentoId,   // <- clave correcta
-      cpm: parseInt(cpmValor, 10)
-    })
-  })
-  .then(async (r) => {
-    const text = await r.text();
-    // si vino HTML (403) no intentes JSON
-    try { return JSON.parse(text); } catch { throw new Error(text); }
-  })
-  .then(data => {
-    if (data.success) {
-      cerrarModalEditarCPM();
-      location.reload();
-    } else {
-      alert(data.error || 'Error al actualizar el CPM');
-    }
-  })
-  .catch(err => {
-    console.error(err);
-    alert('Error al actualizar el CPM (revisa CSRF/permiso).');
-  });
-}
 
 
 // ===== ELIMINAR MEDICAMENTO =====
@@ -643,25 +376,16 @@ function descargarPDFExcedentes() {
 }
 
 function aplicarFiltros() {
-  const clave = (document.getElementById('filtro-clave')?.value || '').trim().toLowerCase();
-  const descripcion = (document.getElementById('filtro-descripcion')?.value || '').trim().toLowerCase();
+  const clave = (document.getElementById('filtro-clave')?.value || '').trim();
+  const descripcion = (document.getElementById('filtro-descripcion')?.value || '').trim();
   const estado = (document.getElementById('filtro-estado')?.value || '').trim();
-
-  const filas = document.querySelectorAll('tbody tr[data-medicamento-id]');
-
-  filas.forEach(fila => {
-    const filaClave = (fila.dataset.clave || '').toLowerCase();
-    const filaDesc = (fila.dataset.descripcion || '').toLowerCase();
-    const filaEstado = (fila.dataset.estado || ''); // debe existir en tu <tr data-estado="...">
-
-    let mostrar = true;
-
-    if (clave && !filaClave.includes(clave)) mostrar = false;
-    if (descripcion && !filaDesc.includes(descripcion)) mostrar = false;
-    if (estado && filaEstado !== estado) mostrar = false;
-
-    fila.style.display = mostrar ? '' : 'none';
+  const url = new URL(window.location.href);
+  [['clave', clave], ['descripcion', descripcion], ['estado', estado]].forEach(([nombre, valor]) => {
+    if (valor) url.searchParams.set(nombre, valor);
+    else url.searchParams.delete(nombre);
   });
+  url.searchParams.delete('page');
+  window.location.assign(url.toString());
 }
 
 function limpiarFiltros() {
@@ -673,12 +397,8 @@ function limpiarFiltros() {
   if (elDesc) elDesc.value = '';
   if (elEstado) elEstado.value = '';
 
-  // opcional: limpiar cajas de “resultados” si las usas luego
-  const resClave = document.getElementById('resultados-clave');
-  const resDesc = document.getElementById('resultados-descripcion');
-  if (resClave) resClave.innerHTML = '';
-  if (resDesc) resDesc.innerHTML = '';
-
-  aplicarFiltros();
+  const url = new URL(window.location.href);
+  ['clave', 'descripcion', 'estado', 'page'].forEach(nombre => url.searchParams.delete(nombre));
+  window.location.assign(url.toString());
 }
 

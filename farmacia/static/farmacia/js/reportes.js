@@ -1,9 +1,45 @@
 // ===== VARIABLES GLOBALES =====
 let currentPage = 1;
-const itemsPerPage = 10;
+const itemsPerPage = 25;
 let salidasData = [];
 let recetasData = [];
 let charts = {};
+let totalSalidasHistorial = 0;
+const reportesCargados = new Set();
+let pacientesFrecuentesData = [];
+let topMedicamentosData = [];
+let tendenciasData = null;
+
+function parametrosPeriodo() {
+    const params = new URLSearchParams();
+    const fechaInicio = document.getElementById('fechaInicio')?.value || '';
+    const fechaFin = document.getElementById('fechaFin')?.value || '';
+    if (fechaInicio) params.append('fecha_inicio', fechaInicio);
+    if (fechaFin) params.append('fecha_fin', fechaFin);
+    return params;
+}
+
+async function obtenerTodasSalidasReporte() {
+    const datos = [];
+    const parametros = parametrosPeriodo();
+    let pagina = 1;
+    let totalPaginas = 1;
+
+    while (pagina <= totalPaginas) {
+        const params = new URLSearchParams(parametros);
+        params.set('page', pagina);
+        params.set('page_size', 100);
+        const respuesta = await fetch(`/api/reportes/salidas/?${params.toString()}`);
+        const resultado = await respuesta.json();
+        if (!respuesta.ok || !resultado.success) {
+            throw new Error(resultado.error || 'No fue posible obtener todas las salidas para exportar.');
+        }
+        datos.push(...(resultado.data || []));
+        totalPaginas = Number(resultado.total_pages || 1);
+        pagina += 1;
+    }
+    return datos;
+}
 
 // ===== INICIALIZACIÓN =====
 document.addEventListener('DOMContentLoaded', function() {
@@ -11,24 +47,16 @@ document.addEventListener('DOMContentLoaded', function() {
     initializeEventListeners();
     setDefaultDates();
 
-    const fechaInicio = document.getElementById('fechaInicio')?.value || '';
-    const fechaFin = document.getElementById('fechaFin')?.value || '';
-    loadData(fechaInicio, fechaFin);
+    loadData();
 });
 
 
 // ===== CARGAR DATOS =====
 
-async function loadData(fechaInicio = '', fechaFin = '') {
+async function loadData() {
     try {
-        const params = new URLSearchParams();
-        if (fechaInicio) params.append('fecha_inicio', fechaInicio);
-        if (fechaFin) params.append('fecha_fin', fechaFin);
-
-        const query = params.toString() ? `?${params.toString()}` : '';
-
-        const responseKPIs = await fetch(`/api/reportes/kpis/${query}`);
-        const dataKPIs = await responseKPIs.json();
+        const query = parametrosPeriodo().toString();
+        const dataKPIs = await (await fetch(`/api/reportes/kpis/?${query}`)).json();
 
         if (dataKPIs.success) {
             const kpis = dataKPIs.kpis;
@@ -39,20 +67,15 @@ async function loadData(fechaInicio = '', fechaFin = '') {
             animateValue('totalInstituciones', 0, kpis.total_instituciones, 1500);
         }
 
-        const responseSalidas = await fetch(`/api/reportes/salidas/${query}`);
-        const dataSalidas = await responseSalidas.json();
-
-        if (dataSalidas.success) {
-            salidasData = dataSalidas.data;
-            currentPage = 1;
-
-            const activeTab = getActiveTab();
-            loadTabContent(activeTab);
-        }
+        reportesCargados.clear();
+        currentPage = 1;
+        await loadTabContent(getActiveTab(), true);
+        return true;
 
     } catch (error) {
         console.error('Error cargando datos:', error);
         showNotification('Error al cargar los datos', 'error');
+        return false;
     }
 }
 
@@ -65,15 +88,27 @@ function initializeTabs() {
             const tabId = button.getAttribute('data-tab');
             
             // Remover clase active de todos
-            tabButtons.forEach(btn => btn.classList.remove('active'));
-            tabContents.forEach(content => content.classList.remove('active'));
+            tabButtons.forEach(btn => {
+                btn.classList.remove('active');
+                btn.setAttribute('aria-selected', 'false');
+            });
+            tabContents.forEach(content => {
+                content.classList.remove('active');
+                content.hidden = true;
+            });
             
             // Activar tab seleccionado
             button.classList.add('active');
-            document.getElementById(`tab-${tabId}`).classList.add('active');
+            button.setAttribute('aria-selected', 'true');
+            const contenidoActivo = document.getElementById(`tab-${tabId}`);
+            contenidoActivo.classList.add('active');
+            contenidoActivo.hidden = false;
             
             // Cargar contenido del tab
-            loadTabContent(tabId);
+            loadTabContent(tabId).catch(error => {
+                console.error(`Error cargando la pestaña ${tabId}:`, error);
+                showNotification(error.message || 'No fue posible cargar esta vista.', 'error');
+            });
         });
     });
 }
@@ -161,41 +196,65 @@ function animateValue(id, start, end, duration, isCurrency = false) {
 }
 
 // ===== CARGAR CONTENIDO POR TAB =====
-function loadTabContent(tabId) {
+async function loadTabContent(tabId, forzarRecarga = false) {
+    if (reportesCargados.has(tabId) && !forzarRecarga) return;
     switch(tabId) {
         case 'historial':
-            loadHistorialTable();
+            await loadHistorialPage(currentPage);
             break;
         case 'medicamentos':
-            loadMedicamentosCharts();
+            await loadMedicamentosCharts();
             break;
         case 'pacientes':
-            loadPacientesCharts();
+            await loadPacientesCharts();
             break;
         case 'tendencias':
-            loadTendenciasCharts();
+            await loadTendenciasCharts();
             break;
         case 'lento-movimiento':
-            loadLentoMovimientoTable();
+            await loadLentoMovimientoTable();
             break;
         case 'registro-recetas':
-            loadRegistroRecetasTable();
+            await loadRegistroRecetasTable();
             break;
     }
+    reportesCargados.add(tabId);
 }
 
 // ===== TAB 1: HISTORIAL DE SALIDAS =====
-function loadHistorialTable(filteredData = null) {
-    const data = filteredData || salidasData;
+async function loadHistorialPage(pagina) {
     const tbody = document.getElementById('tableSalidasBody');
-    
-    // Paginación
-    const startIndex = (currentPage - 1) * itemsPerPage;
-    const endIndex = startIndex + itemsPerPage;
-    const pageData = data.slice(startIndex, endIndex);
+    if (!tbody) return;
+    tbody.innerHTML = '<tr><td colspan="12" class="empty-table-message">Cargando historial…</td></tr>';
+    try {
+        const params = parametrosPeriodo();
+        params.set('page', pagina);
+        params.set('page_size', itemsPerPage);
+        const response = await fetch(`/api/reportes/salidas/?${params.toString()}`);
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || 'No fue posible cargar el historial.');
+        salidasData = data.data;
+        totalSalidasHistorial = data.total;
+        currentPage = data.page;
+        renderHistorialTable(salidasData);
+        reportesCargados.add('historial');
+    } catch (error) {
+        console.error('Error cargando historial:', error);
+        tbody.innerHTML = '<tr><td colspan="12" class="empty-table-message">No fue posible cargar el historial.</td></tr>';
+        showNotification(error.message, 'error');
+    }
+}
+
+function renderHistorialTable(data) {
+    const tbody = document.getElementById('tableSalidasBody');
+    if (!data.length) {
+        tbody.innerHTML = '<tr><td colspan="12" class="empty-table-message">No hay salidas para el periodo seleccionado.</td></tr>';
+        updatePagination(totalSalidasHistorial);
+        return;
+    }
     
     // Generar HTML
-    tbody.innerHTML = pageData.map(item => `
+    tbody.innerHTML = data.map(item => `
         <tr>
             <td><strong>#${item.id}</strong></td>
             <td>${formatDate(item.fecha)}</td>
@@ -217,20 +276,24 @@ function loadHistorialTable(filteredData = null) {
     `).join('');
     
     // Actualizar paginación
-    updatePagination(data.length);
+    updatePagination(totalSalidasHistorial);
 }
 
 // ===== TAB 2: MEDICAMENTOS MÁS DISPENSADOS =====
-function loadMedicamentosCharts() {
-  // Calcular top medicamentos
-  const medicamentosCounts = {};
-  salidasData.forEach(item => {
-    medicamentosCounts[item.medicamento] = (medicamentosCounts[item.medicamento] || 0) + item.cantidad;
-  });
+function etiquetaInicialMedicamento(descripcion, limite = 32) {
+  const texto = String(descripcion || '').replace(/\s+/g, ' ').trim();
+  const inicio = texto.split(/[.;]/, 1)[0].trim();
+  return inicio.length > limite ? `${inicio.slice(0, limite).trimEnd()}…` : inicio;
+}
 
-  const topMedicamentos = Object.entries(medicamentosCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 10);
+async function loadMedicamentosCharts() {
+  const respuesta = await fetch(`/api/reportes/medicamentos-top/?${parametrosPeriodo().toString()}`);
+  const resultado = await respuesta.json();
+  if (!respuesta.ok || !resultado.success) {
+    throw new Error(resultado.error || 'No fue posible cargar los medicamentos más dispensados.');
+  }
+  topMedicamentosData = resultado.data || [];
+  const topMedicamentos = topMedicamentosData.map(item => [item.medicamento, item.cantidad]);
 
   // Destruir gráfica anterior si existe
   if (charts.medicamentos) {
@@ -254,7 +317,7 @@ function loadMedicamentosCharts() {
   const tipoInicial = selector?.value || 'bar';
 
   const buildData = () => ({
-    labels: topMedicamentos.map(i => i[0]),
+    labels: topMedicamentos.map(i => etiquetaInicialMedicamento(i[0])),
     datasets: [{
       label: 'Unidades Dispensadas',
       data: topMedicamentos.map(i => i[1]),
@@ -276,7 +339,12 @@ function loadMedicamentosCharts() {
         devicePixelRatio: 3,   // <-- clave para que el canvas salga HD
         plugins: {
             legend: { display: false },
-            title: { display: false }
+            title: { display: false },
+            tooltip: {
+                callbacks: {
+                    title: (items) => topMedicamentos[items[0].dataIndex][0]
+                }
+            }
         }
     };
 
@@ -355,24 +423,14 @@ function loadRankingMedicamentos(topMedicamentos) {
 }
 
 // ===== TAB 3: PACIENTES FRECUENTES =====
-function loadPacientesCharts() {
-    // Calcular top pacientes
-    const pacientesCounts = {};
-    const pacientesValor = {};
-    const pacientesUltimaVisita = {};
-    
-    salidasData.forEach(item => {
-        pacientesCounts[item.paciente] = (pacientesCounts[item.paciente] || 0) + 1;
-        pacientesValor[item.paciente] = (pacientesValor[item.paciente] || 0) + item.valor;
-        
-        if (!pacientesUltimaVisita[item.paciente] || new Date(item.fecha) > new Date(pacientesUltimaVisita[item.paciente])) {
-            pacientesUltimaVisita[item.paciente] = item.fecha;
-        }
-    });
-    
-    const topPacientes = Object.entries(pacientesCounts)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 10);
+async function loadPacientesCharts() {
+    const respuesta = await fetch(`/api/reportes/pacientes-frecuentes/?${parametrosPeriodo().toString()}`);
+    const resultado = await respuesta.json();
+    if (!respuesta.ok || !resultado.success) {
+        throw new Error(resultado.error || 'No fue posible cargar los pacientes frecuentes.');
+    }
+    pacientesFrecuentesData = resultado.data;
+    const topPacientes = resultado.data.map(item => [item.paciente, item.visitas]);
     
     // Destruir gráfica anterior
     if (charts.pacientes) {
@@ -415,46 +473,120 @@ function loadPacientesCharts() {
     });
     
     // Cargar tabla de pacientes
-    loadPacientesTable(topPacientes, pacientesCounts, pacientesValor, pacientesUltimaVisita);
+    loadPacientesTable(resultado.data);
 }
 
 // ===== TABLA DE PACIENTES =====
-function loadPacientesTable(topPacientes, counts, valores, ultimaVisita) {
+function loadPacientesTable(pacientes) {
     const tbody = document.getElementById('tablePacientesBody');
     
-    tbody.innerHTML = topPacientes.map((item, index) => `
+    tbody.innerHTML = pacientes.map((item, index) => `
         <tr>
             <td><strong>${index + 1}</strong></td>
-            <td>${item[0]}</td>
-            <td><span class="badge badge-success">${item[1]} visitas</span></td>
-            <td>${counts[item[0]]} medicamentos</td>
-            <td>${formatDate(ultimaVisita[item[0]])}</td>
-            <td><strong>$${valores[item[0]].toLocaleString()}</strong></td>
+            <td>${escapeHtml(item.paciente)}</td>
+            <td><span class="badge badge-success">${item.visitas} visitas</span></td>
+            <td>${item.medicamentos} medicamentos</td>
+            <td>${formatDate(item.ultima_visita)}</td>
+            <td><strong>$${Number(item.gasto_total || 0).toLocaleString()}</strong></td>
+            <td>
+                <button class="btn-action ver-detalle-paciente" type="button" data-paciente-id="${item.paciente_id}" title="Ver medicamentos dispensados" aria-label="Ver medicamentos dispensados a ${escapeHtml(item.paciente)}">
+                    <i class="fas fa-eye"></i>
+                </button>
+            </td>
         </tr>
     `).join('');
+
+    tbody.querySelectorAll('.ver-detalle-paciente').forEach((boton) => {
+        boton.addEventListener('click', () => mostrarDetallePaciente(boton.dataset.pacienteId));
+    });
+}
+
+function escapeHtml(valor) {
+    const nodo = document.createElement('div');
+    nodo.textContent = valor ?? '';
+    return nodo.innerHTML;
+}
+
+function mostrarDetallePaciente(pacienteId) {
+    const paciente = pacientesFrecuentesData.find(
+        item => String(item.paciente_id) === String(pacienteId)
+    );
+    if (!paciente) return;
+
+    const titulo = document.getElementById('titulo-detalle-paciente');
+    const descripcion = document.getElementById('descripcion-detalle-paciente');
+    const cuerpo = document.getElementById('detallePacienteBody');
+    titulo.textContent = `Medicamentos dispensados a ${paciente.paciente}`;
+    descripcion.textContent = 'Concentrado de recetas surtidas dentro del periodo seleccionado.';
+
+    const detalle = paciente.detalle_medicamentos || [];
+    cuerpo.innerHTML = detalle.length
+        ? detalle.map(item => `
+            <tr>
+                <td>${escapeHtml(item.clave || 'Sin clave')}</td>
+                <td>${escapeHtml(item.medicamento)}</td>
+                <td>${Number(item.cantidad || 0).toLocaleString()} unidades</td>
+            </tr>
+        `).join('')
+        : '<tr><td colspan="3" class="empty-table-message">No hay medicamentos dispensados en este periodo.</td></tr>';
+
+    document.getElementById('modal-overlay-detalle-paciente').style.display = 'block';
+    document.getElementById('modal-detalle-paciente').style.display = 'flex';
+}
+
+function cerrarDetallePaciente() {
+    document.getElementById('modal-overlay-detalle-paciente').style.display = 'none';
+    document.getElementById('modal-detalle-paciente').style.display = 'none';
 }
 
 // ===== TAB 4: TENDENCIAS TEMPORALES =====
-function loadTendenciasCharts() {
-    // Gráfica de tendencias mensuales
-    loadTendenciasMensuales();
-    
-    // Gráfica de días de la semana
-    loadDistribucionDias();
-    
-    // Gráfica de horas pico
-    loadHorasPico();
+async function loadTendenciasCharts() {
+    const selectorAnio = document.getElementById('yearSelector');
+    const anioActual = new Date().getFullYear();
+    const anioSeleccionado = Number(selectorAnio?.value || anioActual);
+    const parametros = new URLSearchParams({anio: anioSeleccionado});
+    const respuesta = await fetch(`/api/reportes/tendencias/?${parametros.toString()}`);
+    const resultado = await respuesta.json();
+    if (!respuesta.ok || !resultado.success) {
+        throw new Error(resultado.error || 'No fue posible cargar las tendencias.');
+    }
+    tendenciasData = resultado;
+    configurarSelectorTendencias(resultado);
+    actualizarNotaTendencias(resultado);
+    loadTendenciasMensuales(tendenciasData);
+    loadDistribucionDias(tendenciasData);
+    // La fecha de receta no almacena hora; no se infiere una distribución falsa.
+    loadHorasPico({horas: []});
+}
+
+function configurarSelectorTendencias(datos) {
+    const selector = document.getElementById('yearSelector');
+    if (!selector) return;
+
+    const anioSeleccionado = String(datos.anio || new Date().getFullYear());
+    const anioActual = String(new Date().getFullYear());
+    selector.innerHTML = (datos.anios_disponibles || []).map(anio => {
+        const enCurso = String(anio) === anioActual;
+        return `<option value="${anio}"${String(anio) === anioSeleccionado ? ' selected' : ''}>${anio}${enCurso ? ' (en curso)' : ''}</option>`;
+    }).join('');
+}
+
+function actualizarNotaTendencias(datos) {
+    const nota = document.getElementById('tendenciasFechaCorte');
+    if (!nota) return;
+    const fecha = datos.fecha_corte ? new Date(`${datos.fecha_corte}T12:00:00`) : null;
+    const formato = fecha
+        ? fecha.toLocaleDateString('es-MX', {day: '2-digit', month: 'long', year: 'numeric'})
+        : '';
+    nota.textContent = datos.en_curso
+        ? `Año en curso: información disponible hasta el ${formato}.`
+        : `Periodo anual: del 01 de enero al 31 de diciembre de ${datos.anio}.`;
 }
 
 // ===== TENDENCIAS MENSUALES =====
-function loadTendenciasMensuales() {
-    const mesesLabels = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-    const mesesData = new Array(12).fill(0);
-    
-    salidasData.forEach(item => {
-        const mes = new Date(item.fecha).getMonth();
-        mesesData[mes]++;
-    });
+function loadTendenciasMensuales(datos) {
+    const mesesLabels = datos.meses || [];
+    const mesesData = datos.totales || [];
     
     if (charts.tendencias) {
         charts.tendencias.destroy();
@@ -468,13 +600,13 @@ function loadTendenciasMensuales() {
             datasets: [{
                 label: 'Salidas de Medicamentos',
                 data: mesesData,
-                borderColor: '#750000',
-                backgroundColor: 'rgba(117, 0, 0, 0.1)',
+                borderColor: '#10493E',
+                backgroundColor: 'rgba(16, 73, 62, 0.1)',
                 tension: 0.4,
                 fill: true,
                 borderWidth: 3,
                 pointRadius: 6,
-                pointBackgroundColor: '#750000',
+                pointBackgroundColor: '#10493E',
                 pointBorderColor: 'white',
                 pointBorderWidth: 2,
                 pointHoverRadius: 8
@@ -506,15 +638,9 @@ function loadTendenciasMensuales() {
 }
 
 // ===== DISTRIBUCIÓN POR DÍAS =====
-function loadDistribucionDias() {
+function loadDistribucionDias(datos) {
     const diasLabels = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
-    const diasData = new Array(7).fill(0);
-    
-    salidasData.forEach(item => {
-        const dia = new Date(item.fecha).getDay();
-        const diaIndex = dia === 0 ? 6 : dia - 1; // Ajustar domingo
-        diasData[diaIndex]++;
-    });
+    const diasData = datos.dias_semana || new Array(7).fill(0);
     
     if (charts.diasSemana) {
         charts.diasSemana.destroy();
@@ -552,7 +678,25 @@ function loadDistribucionDias() {
 }
 
 // ===== HORAS PICO =====
-function loadHorasPico() {
+function loadHorasPico(datos = {}) {
+    const canvas = document.getElementById('chartHoras');
+    const horasRegistradas = datos.horas || [];
+    const avisoId = 'aviso-sin-horas';
+    const avisoAnterior = document.getElementById(avisoId);
+    if (!horasRegistradas.length) {
+        if (charts.horas) charts.horas.destroy();
+        canvas.hidden = true;
+        if (!avisoAnterior) {
+            const aviso = document.createElement('p');
+            aviso.id = avisoId;
+            aviso.className = 'empty-table-message';
+            aviso.textContent = 'No hay hora de dispensación registrada para este periodo.';
+            canvas.parentElement.appendChild(aviso);
+        }
+        return;
+    }
+    canvas.hidden = false;
+    if (avisoAnterior) avisoAnterior.remove();
     const horasData = new Array(12).fill(0); // 8 AM a 8 PM
     const horasLabels = [];
     
@@ -560,18 +704,15 @@ function loadHorasPico() {
         horasLabels.push(`${i}:00`);
     }
     
-    salidasData.forEach(item => {
-        const hora = parseInt(item.hora.split(':')[0]);
-        if (hora >= 8 && hora <= 19) {
-            horasData[hora - 8]++;
-        }
+    (datos.horas || []).forEach(({hora, total}) => {
+        if (hora >= 8 && hora <= 19) horasData[hora - 8] = total;
     });
     
     if (charts.horas) {
         charts.horas.destroy();
     }
     
-    const ctx = document.getElementById('chartHoras').getContext('2d');
+    const ctx = canvas.getContext('2d');
     charts.horas = new Chart(ctx, {
         type: 'bar',
         data: {
@@ -763,7 +904,7 @@ function renderRegistroRecetas(recetas) {
 
 // ===== PAGINACIÓN =====
 function updatePagination(totalItems) {
-    const totalPages = Math.ceil(totalItems / itemsPerPage);
+    const totalPages = Math.max(1, Math.ceil(totalItems / itemsPerPage));
     document.getElementById('currentPage').textContent = currentPage;
     document.getElementById('totalPages').textContent = totalPages;
     
@@ -846,16 +987,14 @@ function initializeEventListeners() {
     // Paginación
     document.getElementById('prevPage').addEventListener('click', () => {
         if (currentPage > 1) {
-            currentPage--;
-            loadHistorialTable();
+            loadHistorialPage(currentPage - 1);
         }
     });
     
     document.getElementById('nextPage').addEventListener('click', () => {
-        const totalPages = Math.ceil(salidasData.length / itemsPerPage);
+        const totalPages = Math.ceil(totalSalidasHistorial / itemsPerPage);
         if (currentPage < totalPages) {
-            currentPage++;
-            loadHistorialTable();
+            loadHistorialPage(currentPage + 1);
         }
     });
     
@@ -865,6 +1004,20 @@ function initializeEventListeners() {
     const filtroEstadoReceta = document.getElementById('filtroEstadoReceta');
     if (filtroEstadoReceta) {
         filtroEstadoReceta.addEventListener('change', loadRegistroRecetasTable);
+    }
+
+    const selectorAnio = document.getElementById('yearSelector');
+    if (selectorAnio) {
+        selectorAnio.addEventListener('change', async () => {
+            reportesCargados.delete('tendencias');
+            try {
+                await loadTendenciasCharts();
+                reportesCargados.add('tendencias');
+            } catch (error) {
+                console.error('Error cargando las tendencias:', error);
+                showNotification(error.message || 'No fue posible cargar las tendencias.', 'error');
+            }
+        });
     }
 
     const btnExportarSinMovimiento = document.getElementById('btnExportarSinMovimiento');
@@ -953,9 +1106,19 @@ async function filtrarPorFechas() {
         showNotification('Por favor selecciona ambas fechas', 'warning');
         return;
     }
+    if (fechaInicio > fechaFin) {
+        showNotification('La fecha inicial no puede ser posterior a la fecha final.', 'warning');
+        return;
+    }
 
-    await loadData(fechaInicio, fechaFin);
-    showNotification('Reporte filtrado correctamente', 'success');
+    const boton = document.getElementById('filtrarFechas');
+    window.setEstadoCarga?.(boton, true, 'Aplicando…');
+    try {
+        const cargado = await loadData();
+        if (cargado) showNotification('Reporte filtrado correctamente', 'success');
+    } finally {
+        window.setEstadoCarga?.(boton, false);
+    }
 }
 
 // ===== EXPORTAR A PDF =====
@@ -983,7 +1146,7 @@ function exportToPDF() {
             `$${item.valor}`
         ]),
         theme: 'striped',
-        headStyles: { fillColor: [117, 0, 0] }
+        headStyles: { fillColor: [16, 73, 62] }
     });
     
     doc.save('reporte-salidas.pdf');
@@ -1157,8 +1320,9 @@ async function exportarHistorialPDF() {
             return d.toLocaleDateString('es-MX', { year: 'numeric', month: '2-digit', day: '2-digit' });
       };
 
-      // Construir rows desde salidasData (todos los datos)
-    const rows = salidasData
+      // La exportación incluye todas las páginas del historial, no solo la visible.
+    const historialCompleto = await obtenerTodasSalidasReporte();
+    const rows = historialCompleto
         .map(item => [
             formatFechaYMD(item.fecha),
             cleanText(item.clave),
@@ -1187,7 +1351,7 @@ async function exportarHistorialPDF() {
             },
             headStyles: {
                 font: 'DejaVuSans',
-                fillColor: [139, 0, 0],
+                fillColor: [16, 73, 62],
                 textColor: [255, 255, 255],
                 fontStyle: 'bold',
                 fontSize: 7,
@@ -1268,17 +1432,10 @@ async function exportarMedicamentosPDF() {
   // Chart
   const okChart = addCanvasToPDF(doc, 'chartMedicamentos', margin, 55, 195.9, 80);
 
-  // Rows
-  const rows = [];
-  const ranking = document.getElementById('rankingMedicamentos');
-
-  if (ranking) {
-    ranking.querySelectorAll('.ranking-item').forEach((item, index) => {
-      const nombre = item.querySelector('.ranking-name')?.textContent || 'N/A';
-      const cantidad = item.querySelector('.ranking-value')?.textContent || '0';
-      rows.push([String(index + 1), cleanText(nombre), cleanText(cantidad)]);
-    });
-  }
+  if (!topMedicamentosData.length) await loadMedicamentosCharts();
+  const rows = topMedicamentosData.map((item, indice) => [
+    String(indice + 1), cleanText(item.medicamento), String(item.cantidad || 0)
+  ]);
 
   const startY = okChart ? 55 + 80 + 8 : 55;
 
@@ -1302,7 +1459,7 @@ async function exportarMedicamentosPDF() {
     },
     headStyles: {
         font: 'DejaVuSans',
-        fillColor: [139, 0, 0],
+        fillColor: [16, 73, 62],
         textColor: [255, 255, 255],
         fontStyle: 'bold'
     },
@@ -1319,63 +1476,120 @@ async function exportarMedicamentosPDF() {
 
 async function exportarPacientesPDF() {
   const jsPDF = getJsPDF();
-  const doc = new jsPDF();
+  const doc = new jsPDF('p', 'mm', 'letter');
+  const margin = 10;
+  const pageWidth = doc.internal.pageSize.getWidth();
 
-  // Logo - AMPLIAR: de 80x12 a 195.9x25 (como el anterior PDF)
-  const logoUrl = window.STATIC_LOGO_URL;
-  doc.addImage(logoUrl, 'JPEG', 10, 8, 195.9, 25);
-
-  // Título
-  doc.setFontSize(18);
-  doc.text('Pacientes Frecuentes', 14, 40);
-
-  // Fecha
-  doc.setFontSize(10);
-  doc.text(`Generado: ${new Date().toLocaleString('es-MX')}`, 14, 47);
-
-  // Línea
-  doc.setLineWidth(0.5);
-  doc.line(10, 52, 200, 52);
-
-  // 1) CHART (dona) - MEJORAR CALIDAD: aumentar tamaño + `devicePixelRatio: 3`
-  const okChart = addCanvasToPDF(doc, 'chartPacientes', 14, 56, 182, 85);
-
-  // 2) TABLA (detalle)
-  const rows = [];
-  const tbody = document.getElementById('tablePacientesBody');
-
-  if (tbody) {
-    tbody.querySelectorAll('tr').forEach(row => {
-      const cells = row.querySelectorAll('td');
-      if (cells.length === 6) {
-        rows.push([
-          cells[0].textContent.trim(),
-          cells[1].textContent.trim(),
-          cells[2].textContent.trim(),
-          cells[3].textContent.trim(),
-          cells[4].textContent.trim(),
-          cells[5].textContent.trim()
-        ]);
-      }
-    });
+  if (!pacientesFrecuentesData.length) {
+    await loadPacientesCharts();
   }
 
-  const startY = okChart ? 56 + 85 + 8 : 56;
+  if (!pacientesFrecuentesData.length) {
+    showNotification('No hay recetas surtidas a pacientes para exportar en este periodo.', 'warning');
+    return;
+  }
+
+  doc.addFileToVFS('DejaVuSans.ttf', window.DEJAVU_SANS_TTF_BASE64);
+  doc.addFont('DejaVuSans.ttf', 'DejaVuSans', 'normal');
+  doc.addFileToVFS('DejaVuSans-Bold.ttf', window.DEJAVU_SANS_BOLD_TTF_BASE64);
+  doc.addFont('DejaVuSans-Bold.ttf', 'DejaVuSans', 'bold');
+
+  const agregarEncabezado = (titulo, subtitulo = '') => {
+    doc.addImage(window.STATIC_LOGO_URL, 'JPEG', margin, 8, 195.9, 25);
+    doc.setFont('DejaVuSans', 'bold');
+    doc.setFontSize(17);
+    doc.text(titulo, pageWidth / 2, 40, { align: 'center' });
+    doc.setFont('DejaVuSans', 'normal');
+    doc.setFontSize(9);
+    doc.text(`Generado: ${new Date().toLocaleString('es-MX')}`, pageWidth / 2, 47, { align: 'center' });
+    if (subtitulo) doc.text(subtitulo, pageWidth / 2, 52, { align: 'center' });
+    doc.setLineWidth(0.5);
+    doc.line(margin, subtitulo ? 56 : 52, pageWidth - margin, subtitulo ? 56 : 52);
+  };
+
+  const fechaInicio = document.getElementById('fechaInicio')?.value;
+  const fechaFin = document.getElementById('fechaFin')?.value;
+  const periodo = fechaInicio && fechaFin ? `Periodo: ${fechaInicio} a ${fechaFin}` : '';
+
+  agregarEncabezado('Pacientes Frecuentes', periodo);
+  const okChart = addCanvasToPDF(doc, 'chartPacientes', 14, periodo ? 60 : 56, 182, 80);
+  const resumenRows = pacientesFrecuentesData.map((paciente, indice) => [
+    String(indice + 1),
+    paciente.paciente,
+    `${paciente.visitas} visitas`,
+    `${paciente.medicamentos} medicamentos`,
+    formatDate(paciente.ultima_visita),
+    `$${Number(paciente.gasto_total || 0).toLocaleString('es-MX')}`,
+  ]);
 
   doc.autoTable({
-    startY,
-    head: [['#', 'Paciente', 'Visitas', 'Medicamentos', 'Última Visita', 'Gasto']],
-    body: rows,
+    startY: okChart ? (periodo ? 148 : 144) : (periodo ? 62 : 58),
+    margin: { left: margin, right: margin },
+    head: [['#', 'Paciente', 'Visitas', 'Medicamentos', 'Última visita', 'Gasto']],
+    body: resumenRows,
     theme: 'grid',
-    styles: { fontSize: 9 },
-    headStyles: { fillColor: [139, 0, 0] }
+    styles: {
+      font: 'DejaVuSans', fontSize: 7.5, cellPadding: 1.8,
+      overflow: 'linebreak', valign: 'middle',
+    },
+    headStyles: {
+      font: 'DejaVuSans', fillColor: [16, 73, 62], textColor: [255, 255, 255],
+      fontStyle: 'bold', halign: 'center',
+    },
+    columnStyles: {
+      0: { cellWidth: 9, halign: 'center' },
+      1: { cellWidth: 56 },
+      2: { cellWidth: 22, halign: 'center' },
+      3: { cellWidth: 30, halign: 'center' },
+      4: { cellWidth: 33, halign: 'center' },
+      5: { cellWidth: 28, halign: 'right' },
+    },
   });
+
+  const detalleRows = pacientesFrecuentesData.flatMap((paciente) =>
+    (paciente.detalle_medicamentos || []).map((detalle) => [
+      paciente.paciente,
+      detalle.clave || 'Sin clave',
+      detalle.medicamento,
+      `${Number(detalle.cantidad || 0).toLocaleString('es-MX')} unidades`,
+    ])
+  );
+
+  if (detalleRows.length) {
+    doc.addPage();
+    agregarEncabezado('Trazabilidad de medicamentos por paciente', periodo);
+    doc.setFont('DejaVuSans', 'normal');
+    doc.setFontSize(9);
+    doc.text('Concentrado general de medicamentos surtidos por receta en el periodo seleccionado.', margin, periodo ? 63 : 59);
+    doc.autoTable({
+      startY: periodo ? 68 : 64,
+      margin: { left: margin, right: margin, bottom: 12 },
+      head: [['Paciente', 'Clave', 'Medicamento dispensado', 'Cantidad total']],
+      body: detalleRows,
+      theme: 'grid',
+      styles: {
+        font: 'DejaVuSans', fontSize: 8, cellPadding: 2,
+        overflow: 'linebreak', valign: 'top',
+      },
+      headStyles: {
+        font: 'DejaVuSans', fillColor: [16, 73, 62], textColor: [255, 255, 255],
+        fontStyle: 'bold',
+      },
+      columnStyles: {
+        0: { cellWidth: 48 },
+        1: { cellWidth: 28, halign: 'center' },
+        2: { cellWidth: 83 },
+        3: { cellWidth: 36, halign: 'right' },
+      },
+    });
+  }
 
   doc.save('PacientesFrecuentes.pdf');
 }
 
 
 async function exportarTendenciasPDF() {
+  if (!tendenciasData) await loadTendenciasCharts();
   const jsPDF = getJsPDF();
   const doc = new jsPDF('landscape', 'mm', 'letter');
 
@@ -1451,6 +1665,38 @@ async function exportarTendenciasPDF() {
   addCanvasToPDF(doc, 'chartDiasSemana', margin, bottomChartsY, leftW, bottomChartH);
   addCanvasToPDF(doc, 'chartHoras', rightX, bottomChartsY, leftW, bottomChartH);
 
+  // Una segunda página conserva los valores exactos que también se entregan en Excel.
+  doc.addPage();
+  doc.setFontSize(18);
+  doc.text('Datos de Tendencias Temporales', margin, 20);
+  doc.setFontSize(10);
+  doc.text(`Generado: ${new Date().toLocaleString('es-MX')}`, margin, 27);
+  if (fi && ff) doc.text(`Rango: ${fi} a ${ff}`, margin, 33);
+  doc.line(margin, 37, pageW - margin, 37);
+
+  const filasMensuales = (tendenciasData?.meses || []).map((mes, indice) => [
+    mes, String((tendenciasData?.totales || [])[indice] || 0)
+  ]);
+  const dias = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+  const filasDias = dias.map((dia, indice) => [
+    dia, String((tendenciasData?.dias_semana || [])[indice] || 0)
+  ]);
+  const estiloTabla = {
+    theme: 'grid',
+    styles: { fontSize: 9, cellPadding: 2 },
+    headStyles: { fillColor: [16, 73, 62], textColor: [255, 255, 255], fontStyle: 'bold' },
+  };
+  doc.autoTable({
+    ...estiloTabla, startY: 44, margin: { left: margin, right: pageW / 2 + 4 },
+    head: [['Mes', 'Salidas']], body: filasMensuales.length ? filasMensuales : [['Sin datos', '0']],
+  });
+  doc.autoTable({
+    ...estiloTabla, startY: 44, margin: { left: pageW / 2 + 4, right: margin },
+    head: [['Día', 'Salidas']], body: filasDias,
+  });
+  doc.setFontSize(9);
+  doc.text('Horas pico: no disponible porque la receta no registra la hora de surtido.', margin, 125);
+
   doc.save('TendenciasTemporales.pdf');
 }
 
@@ -1492,10 +1738,11 @@ async function exportarHistorialExcel() {
   const headerRow = wsData.addRow(['Fecha', 'Clave', 'Medicamento', 'Lote', 'Caducidad', 'Cantidad', 'Paciente/Destino', 'Responsable', 'Tipo de Salida', 'Precio']); 
 
   headerRow.font = { bold: true, color: { rgb: 'FFFFFF' }, size: 11 };
-  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { rgb: 'C00000' } };
+  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { rgb: '10493E' } };
   headerRow.alignment = { horizontal: 'center', vertical: 'center' };
 
-    const allRows = salidasData
+    const historialCompleto = await obtenerTodasSalidasReporte();
+    const allRows = historialCompleto
         .map(item => [
             String(item.fecha ?? ''),
             String(item.clave ?? 'N/A'),
@@ -1563,22 +1810,14 @@ async function exportarMedicamentosExcel() {
   // Header
   const headerRow = wsData.addRow(['#', 'Medicamento', 'Cantidad Dispensada']);
   headerRow.font = { bold: true, color: { rgb: 'FFFFFF' }, size: 11 };
-  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { rgb: 'C00000' } };
+  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { rgb: '10493E' } };
   headerRow.alignment = { horizontal: 'center', vertical: 'center' };
 
-  // Calcular ranking desde salidasData (igual que en la gráfica)
-  const medicamentosCounts = {};
-  (salidasData || []).forEach(item => {
-    medicamentosCounts[item.medicamento] = (medicamentosCounts[item.medicamento] || 0) + item.cantidad;
-  });
-
-  const topMedicamentos = Object.entries(medicamentosCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 10);
+  if (!topMedicamentosData.length) await loadMedicamentosCharts();
 
   // Agregar filas
-  topMedicamentos.forEach((med, idx) => {
-    const newRow = wsData.addRow([idx + 1, med[0], med[1]]);
+  topMedicamentosData.forEach((med, idx) => {
+    const newRow = wsData.addRow([idx + 1, med.medicamento, med.cantidad]);
     newRow.alignment = { horizontal: 'center', vertical: 'center' };
   });
 
@@ -1596,6 +1835,7 @@ async function exportarMedicamentosExcel() {
 
 async function exportarPacientesExcel() {
   const workbook = new ExcelJS.Workbook();
+  if (!pacientesFrecuentesData.length) await loadPacientesCharts();
 
   // ===== Hoja 1: Chart =====
   const wsChart = workbook.addWorksheet('Chart');
@@ -1620,48 +1860,17 @@ async function exportarPacientesExcel() {
     '#', 'Paciente', 'Total Visitas', 'Medicamentos', 'Última Visita', 'Gasto Total'
   ]);
   headerRow.font = { bold: true, color: { rgb: 'FFFFFF' }, size: 11 };
-  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { rgb: 'C00000' } };
+  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { rgb: '10493E' } };
   headerRow.alignment = { horizontal: 'center', vertical: 'center' };
 
-  // Construir métricas desde salidasData (sin depender del DOM)
-  const counts = {};              // visitas (salidas) por paciente
-  const valores = {};             // gasto total
-  const ultimaVisita = {};        // fecha última
-  const medicamentosUnicos = {};  // Set de medicamentos por paciente
-
-  (salidasData || []).forEach(item => {
-    const p = item.paciente ?? '';
-    if (!p) return;
-
-    counts[p] = (counts[p] || 0) + 1;
-    valores[p] = (valores[p] || 0) + Number(item.valor || 0);
-
-    if (!medicamentosUnicos[p]) medicamentosUnicos[p] = new Set();
-    if (item.medicamento) medicamentosUnicos[p].add(item.medicamento);
-
-    const f = item.fecha ? new Date(item.fecha) : null;
-    if (f && !isNaN(f.getTime())) {
-      const prev = ultimaVisita[p] ? new Date(ultimaVisita[p]) : null;
-      if (!prev || f > prev) ultimaVisita[p] = item.fecha;
-    }
-  });
-
-  // TOP_N: null para exportar todos, o 10/50/etc.
-  const TOP_N = null;
-
-  let pacientesOrdenados = Object.entries(counts)
-    .sort((a, b) => b[1] - a[1]); // por visitas desc
-
-  if (TOP_N) pacientesOrdenados = pacientesOrdenados.slice(0, TOP_N);
-
-  pacientesOrdenados.forEach(([paciente, totalVisitas], idx) => {
+  pacientesFrecuentesData.forEach((paciente, idx) => {
     wsData.addRow([
       idx + 1,
-      paciente,
-      totalVisitas,
-      (medicamentosUnicos[paciente]?.size || 0),
-      String(ultimaVisita[paciente] ?? ''),
-      Number(valores[paciente] || 0)
+      paciente.paciente,
+      paciente.visitas,
+      paciente.medicamentos,
+      paciente.ultima_visita,
+      Number(paciente.gasto_total || 0)
     ]);
   });
 
@@ -1674,6 +1883,27 @@ async function exportarPacientesExcel() {
     { width: 16 }
   ];
 
+  const wsDetalle = workbook.addWorksheet('Medicamentos por paciente');
+  const detalleHeader = wsDetalle.addRow([
+    'Paciente', 'Clave', 'Medicamento dispensado', 'Cantidad total'
+  ]);
+  detalleHeader.font = { bold: true, color: { rgb: 'FFFFFF' }, size: 11 };
+  detalleHeader.fill = { type: 'pattern', pattern: 'solid', fgColor: { rgb: '10493E' } };
+  detalleHeader.alignment = { horizontal: 'center', vertical: 'center' };
+  pacientesFrecuentesData.forEach((paciente) => {
+    (paciente.detalle_medicamentos || []).forEach((detalle) => {
+      wsDetalle.addRow([
+        paciente.paciente,
+        detalle.clave || 'Sin clave',
+        detalle.medicamento,
+        Number(detalle.cantidad || 0),
+      ]);
+    });
+  });
+  wsDetalle.columns = [
+    { width: 42 }, { width: 20 }, { width: 75 }, { width: 18 }
+  ];
+
   const buffer = await workbook.xlsx.writeBuffer();
   downloadArrayBufferExcel(buffer, 'Pacientes_Frecuentes.xlsx');
 }
@@ -1682,44 +1912,25 @@ async function exportarPacientesExcel() {
 
 async function exportarTendenciasExcel() {
   const workbook = new ExcelJS.Workbook();
+  if (!tendenciasData) await loadTendenciasCharts();
 
   const headerStyle = (cell) => {
     cell.font = { bold: true, color: { rgb: 'FFFFFF' }, size: 11 };
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { rgb: 'C00000' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { rgb: '10493E' } };
     cell.alignment = { horizontal: 'center', vertical: 'center' };
   };
 
-  // ====== DATA desde salidasData (igual que tus charts) ======
-  // 1) Mensual
-  const mesesLabels = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic']; // igual que UI [file:49]
-  const mesesData = new Array(12).fill(0);
-  (salidasData || []).forEach(item => {
-    const d = item.fecha ? new Date(item.fecha) : null;
-    if (!d || isNaN(d.getTime())) return;
-    mesesData[d.getMonth()] += 1;
-  });
+  // Las hojas usan exactamente los datos que alimentan las gráficas del periodo.
+  const mesesLabels = tendenciasData?.meses || [];
+  const mesesData = tendenciasData?.totales || [];
 
   // 2) Días semana (Lun..Dom), con domingo al final (igual que UI) [file:49]
   const diasLabels = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
-  const diasData = new Array(7).fill(0);
-  (salidasData || []).forEach(item => {
-    const d = item.fecha ? new Date(item.fecha) : null;
-    if (!d || isNaN(d.getTime())) return;
-    const dia = d.getDay();              // 0=Dom..6=Sáb
-    const idx = (dia === 0) ? 6 : dia-1; // mover domingo al final (igual que UI) [file:49]
-    diasData[idx] += 1;
-  });
+  const diasData = tendenciasData?.dias_semana || new Array(7).fill(0);
 
   // 3) Horas pico (8:00–19:00), 12 slots (igual que UI) [file:49]
-  const horasLabels = [];
-  for (let i = 8; i <= 19; i++) horasLabels.push(`${i}:00`);
-  const horasData = new Array(12).fill(0);
-  (salidasData || []).forEach(item => {
-    const hRaw = item.hora ? String(item.hora) : '';
-    const hora = parseInt(hRaw.split(':')[0], 10);
-    if (!Number.isFinite(hora)) return;
-    if (hora >= 8 && hora <= 19) horasData[hora - 8] += 1;
-  });
+  const horasLabels = ['Sin información disponible'];
+  const horasData = ['Las recetas no registran hora de surtido.'];
 
   // Helper para crear hoja con imagen + tabla
   const buildSheet = async ({ sheetName, title, canvasId, labels, values }) => {
@@ -1786,11 +1997,17 @@ async function exportarTendenciasExcel() {
 
 
 function setDefaultDates() {
+    const fechaLocal = (fecha) => {
+        const anio = fecha.getFullYear();
+        const mes = String(fecha.getMonth() + 1).padStart(2, '0');
+        const dia = String(fecha.getDate()).padStart(2, '0');
+        return `${anio}-${mes}-${dia}`;
+    };
     const today = new Date();
     const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);
     
-    document.getElementById('fechaInicio').value = firstDay.toISOString().split('T')[0];
-    document.getElementById('fechaFin').value = today.toISOString().split('T')[0];
+    document.getElementById('fechaInicio').value = fechaLocal(firstDay);
+    document.getElementById('fechaFin').value = fechaLocal(today);
 }
 
 function verDetalle(pdfUrl) {
@@ -1802,8 +2019,11 @@ function verDetalle(pdfUrl) {
 }
 
 function showNotification(message, type) {
-    // Implementar sistema de notificaciones
-    console.log(`${type.toUpperCase()}: ${message}`);
+    if (typeof window.mostrarNotificacion === 'function') {
+        window.mostrarNotificacion(message, type);
+    } else {
+        console.log(`${type.toUpperCase()}: ${message}`);
+    }
 }
 
 
@@ -1813,7 +2033,7 @@ style.textContent = `
     .btn-action {
         padding: 8px 12px;
         border: none;
-        background: #750000;
+        background: #10493E;
         color: white;
         border-radius: 6px;
         cursor: pointer;
@@ -1822,7 +2042,7 @@ style.textContent = `
     }
     
     .btn-action:hover {
-        background: #a00000;
+        background: #176b5a;
         transform: scale(1.1);
     }
 `;

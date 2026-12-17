@@ -92,7 +92,8 @@ def lista_colectivos_enfermeria(request):
     colectivos = colectivos_visibles_por_enfermeria(request.user).exclude(
         id__in=ids_colectivos_antibioticos()
     ).select_related(
-        'paciente', 
+        'paciente',
+        'servicio',
         'enfermero_solicitante', 
         'farmaceutico_asignado'
     ).prefetch_related('medicamentos')
@@ -139,7 +140,7 @@ def lista_colectivos_antibioticos(request):
     colectivos = colectivos_visibles_por_enfermeria(request.user).filter(
         id__in=ids_colectivos_antibioticos(),
     ).select_related(
-        'paciente', 'enfermero_solicitante', 'farmaceutico_asignado'
+        'paciente', 'servicio', 'enfermero_solicitante', 'farmaceutico_asignado'
     ).prefetch_related('medicamentos').distinct()
 
     if estado_filtro:
@@ -437,7 +438,7 @@ def detalle_colectivo_enfermeria(request, colectivo_id):
     colectivo = get_object_or_404(
         colectivos_visibles_por_enfermeria(request.user).exclude(
             id__in=ids_colectivos_antibioticos()
-        ).select_related('paciente', 'farmaceutico_asignado'),
+        ).select_related('paciente', 'servicio', 'farmaceutico_asignado'),
         id=colectivo_id,
     )
     
@@ -460,7 +461,7 @@ def detalle_colectivo_antibioticos(request, colectivo_id):
     colectivo = get_object_or_404(
         colectivos_visibles_por_enfermeria(request.user).filter(
             id__in=ids_colectivos_antibioticos()
-        ).select_related('paciente', 'farmaceutico_asignado'),
+        ).select_related('paciente', 'servicio', 'farmaceutico_asignado'),
         id=colectivo_id,
     )
     medicamentos = colectivo.medicamentos.select_related('medicamento').all()
@@ -732,7 +733,8 @@ def lista_colectivos_farmacia(request):
     
     # Query base - todos los colectivos
     colectivos = Colectivo.objects.select_related(
-        'paciente', 
+        'paciente',
+        'servicio',
         'enfermero_solicitante', 
         'farmaceutico_asignado'
     ).prefetch_related('medicamentos')
@@ -784,7 +786,7 @@ def detalle_colectivo_farmacia(request, colectivo_id):
     Permite marcar disponibilidad y agregar comentarios
     """
     colectivo = get_object_or_404(
-        Colectivo.objects.select_related('paciente', 'enfermero_solicitante'),
+        Colectivo.objects.select_related('paciente', 'servicio', 'enfermero_solicitante'),
         id=colectivo_id
     )
     
@@ -949,7 +951,7 @@ def generar_pdf_colectivo(request, colectivo_id):
     Genera PDF con la información del colectivo completado
     """
     colectivo = get_object_or_404(
-        Colectivo.objects.select_related('paciente', 'enfermero_solicitante', 'farmaceutico_asignado'),
+        Colectivo.objects.select_related('paciente', 'servicio', 'enfermero_solicitante', 'farmaceutico_asignado'),
         id=colectivo_id
     )
     
@@ -986,7 +988,7 @@ def generar_pdf_colectivo(request, colectivo_id):
             'CustomTitle',
             parent=styles['Heading1'],
             fontSize=16,
-            textColor=colors.HexColor('#750000'),
+            textColor=colors.HexColor('#10493E'),
             spaceAfter=20,
             alignment=TA_CENTER
         )
@@ -994,31 +996,52 @@ def generar_pdf_colectivo(request, colectivo_id):
         elements.append(title)
         elements.append(Spacer(1, 0.2*inch))
         
-        # Información del paciente
-        info_data = [
-            ['INFO. DEL PACIENTE', ''],
-            ['Nombre:', colectivo.paciente.nombre_completo],
-            ['CURP:', colectivo.paciente.curp or 'N/A'],
-            ['Fecha de Nacimiento:', colectivo.paciente.fecha_nacimiento.strftime('%d/%m/%Y')],
-            ['Número de Cama:', colectivo.numero_cama],
-            ['Servicio:', colectivo.servicio],
-            ['', ''],
-            ['INFO. DEL COLECTIVO', ''],
+        # Los colectivos de stock no tienen paciente y algunos expedientes no
+        # registran fecha de nacimiento. El comprobante debe permanecer disponible.
+        es_colectivo_stock = colectivo.paciente is None
+        if es_colectivo_stock:
+            info_data = [
+                ['INFO. DEL COLECTIVO', ''],
+                ['Tipo:', 'Colectivo para Stock'],
+                ['Número de Cama:', colectivo.numero_cama or 'N/A'],
+                ['Servicio:', colectivo.servicio or 'N/A'],
+                ['', ''],
+                ['FECHAS Y RESPONSABLES', ''],
+            ]
+            fila_seccion = 5
+        else:
+            info_data = [
+                ['INFO. DEL PACIENTE', ''],
+                ['Nombre:', colectivo.paciente.nombre_completo],
+                ['CURP:', colectivo.paciente.curp or 'N/A'],
+                [
+                    'Fecha de Nacimiento:',
+                    colectivo.paciente.fecha_nacimiento.strftime('%d/%m/%Y')
+                    if colectivo.paciente.fecha_nacimiento else 'N/A',
+                ],
+                ['Número de Cama:', colectivo.numero_cama or 'N/A'],
+                ['Servicio:', colectivo.servicio or 'N/A'],
+                ['', ''],
+                ['INFO. DEL COLECTIVO', ''],
+            ]
+            fila_seccion = 7
+
+        info_data.extend([
             ['Fecha de Solicitud:', timezone.localtime(colectivo.fecha_solicitud).strftime('%d/%m/%Y %H:%M') if colectivo.fecha_solicitud else 'N/A'],
             ['Fecha de Surtido:', timezone.localtime(colectivo.fecha_completado).strftime('%d/%m/%Y %H:%M') if colectivo.fecha_completado else 'N/A'],
             ['Enfermero(a):', colectivo.enfermero_solicitante.get_full_name() or colectivo.enfermero_solicitante.username],
             ['Farmacéutico(a):', colectivo.farmaceutico_asignado.get_full_name() or colectivo.farmaceutico_asignado.username if colectivo.farmaceutico_asignado else 'N/A'],
-        ]
+        ])
         
         info_table = Table(info_data, colWidths=[2*inch, 4.5*inch])
         info_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#750000')),
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#10493E')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-            ('BACKGROUND', (0, 7), (-1, 7), colors.HexColor('#750000')),
-            ('TEXTCOLOR', (0, 7), (-1, 7), colors.whitesmoke),
+            ('BACKGROUND', (0, fila_seccion), (-1, fila_seccion), colors.HexColor('#10493E')),
+            ('TEXTCOLOR', (0, fila_seccion), (-1, fila_seccion), colors.whitesmoke),
             ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
             ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-            ('FONTNAME', (0, 7), (-1, 7), 'Helvetica-Bold'),
+            ('FONTNAME', (0, fila_seccion), (-1, fila_seccion), 'Helvetica-Bold'),
             ('FONTSIZE', (0, 0), (-1, -1), 10),
             ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
             ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
@@ -1044,7 +1067,7 @@ def generar_pdf_colectivo(request, colectivo_id):
         
         medicamentos_table = Table(medicamentos_data, colWidths=[0.5*inch, 1*inch, 3*inch, 1*inch, 1*inch])
         medicamentos_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#750000')),
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#10493E')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
             ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
             ('ALIGN', (2, 1), (2, -1), 'LEFT'),

@@ -10,7 +10,7 @@ from decimal import Decimal
 from io import BytesIO
 
 from openpyxl import Workbook
-from openpyxl.styles import Font
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, permission_required
@@ -289,26 +289,57 @@ def generar_excel_salidas(request):
 
         salidas = RecetaMedicamento.objects.filter(
             receta__fecha_surtido__range=(fecha_inicio, fecha_fin)
-        ).order_by('receta__fecha_surtido', 'lote__medicamento__descripcion')
+        ).select_related(
+            'receta__paciente', 'medicamento', 'lote'
+        ).order_by('receta__fecha_surtido', 'medicamento__descripcion')
 
         wb = Workbook()
         ws = wb.active
         ws.title = "Reporte de Salidas"
 
-        titulos = ['Fecha Surtido', 'Área', 'Médico/Quien Solicita', 'Clave', 'Medicamento', 'Lote', 'Cantidad Surtida']
+        titulos = [
+            'Fecha de surtido', 'Origen', 'Paciente', 'Clave',
+            'Medicamento', 'Lote', 'Cantidad surtida',
+        ]
         ws.append(titulos)
 
+        borde_delgado = Border(
+            left=Side(style='thin', color='D1D5DB'),
+            right=Side(style='thin', color='D1D5DB'),
+            top=Side(style='thin', color='D1D5DB'),
+            bottom=Side(style='thin', color='D1D5DB'),
+        )
         for cell in ws[1]:
-            cell.font = Font(bold=True)
+            cell.font = Font(bold=True, color='FFFFFF')
+            cell.fill = PatternFill(start_color='10493E', fill_type='solid')
+            cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+            cell.border = borde_delgado
 
         for item in salidas:
             ws.append([
-                item.receta.fecha_surtido.strftime('%d/%m/%Y %H:%M'),
-                item.receta.area.nombre if item.receta.area else 'N/A',
-                item.receta.medico, item.lote.medicamento.clave,
-                item.lote.medicamento.descripcion, item.lote.lote_codigo,
-                item.cantidad_surtida
+                item.receta.fecha_surtido,
+                item.receta.get_origen_display(),
+                item.receta.paciente.nombre_completo,
+                item.medicamento.clave,
+                item.medicamento.descripcion,
+                item.lote.lote_codigo if item.lote else 'Sin lote',
+                item.cantidad_surtida,
             ])
+
+        for fila in ws.iter_rows(min_row=2, max_row=ws.max_row, max_col=len(titulos)):
+            for cell in fila:
+                cell.border = borde_delgado
+                cell.alignment = Alignment(vertical='center', wrap_text=True)
+            fila[0].number_format = 'dd/mm/yyyy'
+            fila[-1].alignment = Alignment(horizontal='center', vertical='center')
+
+        for columna, ancho in {
+            'A': 16, 'B': 24, 'C': 34, 'D': 18,
+            'E': 58, 'F': 20, 'G': 18,
+        }.items():
+            ws.column_dimensions[columna].width = ancho
+        ws.freeze_panes = 'A2'
+        ws.auto_filter.ref = f'A1:G{max(ws.max_row, 1)}'
 
         buffer = BytesIO()
         wb.save(buffer)

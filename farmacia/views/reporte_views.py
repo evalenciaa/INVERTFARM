@@ -11,7 +11,7 @@ from django.conf import settings
 from django.contrib.auth.decorators import login_required, permission_required
 from collections import defaultdict
 from django.db.models import Sum, Count, Q, F, Value, IntegerField, Max, DecimalField, Prefetch
-from django.db.models.functions import Coalesce, TruncMonth
+from django.db.models.functions import Coalesce, TruncMonth, ExtractWeekDay
 from django.http import JsonResponse, HttpResponse
 from django.shortcuts import render
 from django.utils import timezone
@@ -48,7 +48,7 @@ def exportar_inventario_excel(request):
         worksheet = workbook.add_worksheet('Inventario')
 
         header_format = workbook.add_format({
-            'bg_color': '#8B0000',
+            'bg_color': '#10493E',
             'font_color': 'white',
             'bold': True,
             'align': 'center',
@@ -59,7 +59,7 @@ def exportar_inventario_excel(request):
         })
 
         title_format = workbook.add_format({
-            'bg_color': '#8B0000',
+            'bg_color': '#10493E',
             'font_color': 'white',
             'bold': True,
             'align': 'center',
@@ -143,9 +143,12 @@ def exportar_inventario_excel(request):
             settings.BASE_DIR,
             'farmacia', 'static', 'farmacia', 'img', 'logo.jpg'
         )
+        # Reserva el alto solicitado antes de insertar el logotipo para que no
+        # invada el título ni los encabezados de la tabla.
+        worksheet.set_row_pixels(0, 108)
         if os.path.exists(logo_path):
             try:
-                worksheet.insert_image('A1', logo_path, {'x_scale': 0.8, 'y_scale': 0.8})
+                worksheet.insert_image('A1', logo_path, {'x_scale': 0.6, 'y_scale': 0.6})
             except Exception:
                 pass
 
@@ -221,8 +224,9 @@ def exportar_inventario_excel(request):
             output.getvalue(),
             content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         )
+        numero_generacion = datetime.now().strftime('%Y%m%d_%H%M%S')
         response['Content-Disposition'] = (
-            f'attachment; filename="Inventario_{datetime.now().strftime("%d%m%Y")}.xlsx"'
+            f'attachment; filename="INVENTARIO_LOTES_{numero_generacion}.xlsx"'
         )
         return response
 
@@ -421,7 +425,7 @@ def exportar_inventario_pdf(request):
         )
 
         tabla.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#8B0000")),
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#10493E")),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
             ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
             ('VALIGN', (0, 0), (-1, -1), 'TOP'),
@@ -674,7 +678,7 @@ def exportar_proximos_caducar_pdf(request):
         )
 
         tabla.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#8B0000")),
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#10493E")),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
             ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
             ('VALIGN', (0, 0), (-1, -1), 'TOP'),
@@ -727,20 +731,20 @@ def exportar_inventario_general_excel(request):
         inventario = Lote.objects.values('medicamento__id', 'medicamento__clave', 'medicamento__descripcion').annotate(
             existencia_total=Sum('existencia'),
             cpm_medicamento=Coalesce(F('medicamento__cpm_medicamento__valor'), Value(0), output_field=IntegerField())
-        ).filter(existencia_total__gt=0).order_by('medicamento__descripcion')
+        ).filter(existencia_total__gt=0).order_by('medicamento__clave')
         
         output = BytesIO()
         workbook = xlsxwriter.Workbook(output)
         worksheet = workbook.add_worksheet('Inventario General')
         
-        header_format = workbook.add_format({'bg_color': '#8B0000', 'font_color': 'white', 'bold': True, 'align': 'center', 'valign': 'vcenter', 'border': 1, 'font_size': 11})
-        title_format = workbook.add_format({'bg_color': '#8B0000', 'font_color': 'white', 'bold': True, 'align': 'center', 'valign': 'vcenter', 'font_size': 14})
+        header_format = workbook.add_format({'bg_color': '#10493E', 'font_color': 'white', 'bold': True, 'align': 'center', 'valign': 'vcenter', 'border': 1, 'font_size': 11})
+        title_format = workbook.add_format({'bg_color': '#10493E', 'font_color': 'white', 'bold': True, 'align': 'center', 'valign': 'vcenter', 'font_size': 14})
         date_format = workbook.add_format({'italic': True, 'align': 'left', 'font_size': 10})
         data_format = workbook.add_format({'align': 'center', 'valign': 'vcenter', 'border': 1, 'font_size': 10})
         critico_format = workbook.add_format({'bg_color': '#FF0000', 'font_color': 'white', 'align': 'center', 'valign': 'vcenter', 'border': 1, 'bold': True})
-        bajo_format = workbook.add_format({'bg_color': '#FF4444', 'font_color': 'white', 'align': 'center', 'valign': 'vcenter', 'border': 1})
         yellow_format = workbook.add_format({'bg_color': '#FFFF00', 'font_color': 'black', 'align': 'center', 'valign': 'vcenter', 'border': 1})
         green_format = workbook.add_format({'bg_color': '#00B050', 'font_color': 'white', 'align': 'center', 'valign': 'vcenter', 'border': 1})
+        excedente_format = workbook.add_format({'bg_color': '#0D6EFD', 'font_color': 'white', 'align': 'center', 'valign': 'vcenter', 'border': 1})
         
         worksheet.set_column('A:A', 18)
         worksheet.set_column('B:B', 35)
@@ -749,8 +753,9 @@ def exportar_inventario_general_excel(request):
         worksheet.set_column('E:E', 15)
         
         logo_path = os.path.join(settings.BASE_DIR, 'farmacia', 'static', 'farmacia', 'img', 'logo.jpg')
+        worksheet.set_row_pixels(0, 110.19)
         if os.path.exists(logo_path):
-            try: worksheet.insert_image('A1', logo_path, {'x_scale': 0.8, 'y_scale': 0.8})
+            try: worksheet.insert_image('A1', logo_path, {'x_scale': 0.6, 'y_scale': 0.6})
             except: pass
         
         worksheet.merge_range('A3:E3', 'REPORTE DE INVENTARIO GENERAL', title_format)
@@ -767,11 +772,16 @@ def exportar_inventario_general_excel(request):
             worksheet.write(row, 2, item['existencia_total'], data_format)
             worksheet.write(row, 3, item['cpm_medicamento'], data_format)
             
-            existencia = item['existencia_total']
-            estado_text, estado_format = 'Adecuado', green_format
-            if existencia <= 10: estado_text, estado_format = 'Crítico', critico_format
-            elif existencia <= 50: estado_text, estado_format = 'Bajo', bajo_format
-            elif existencia <= 100: estado_text, estado_format = 'Medio', yellow_format
+            estado_stock = calcular_estado_inventario(
+                item['existencia_total'], item['cpm_medicamento']
+            )
+            formatos_estado = {
+                'desabasto': ('Desabasto', critico_format),
+                'bajo': ('Stock bajo', yellow_format),
+                'adecuado': ('Adecuado', green_format),
+                'excedente': ('Excedente', excedente_format),
+            }
+            estado_text, estado_format = formatos_estado[estado_stock['estado']]
             
             worksheet.write(row, 4, estado_text, estado_format)
             worksheet.set_row(row, 18)
@@ -798,7 +808,7 @@ def _obtener_datos_inventario_general(solo_excedentes=False):
             Value(0),
             output_field=IntegerField(),
         ),
-    ).order_by('medicamento__descripcion')
+    ).order_by('medicamento__clave')
 
     datos = []
     for item in inventario:
@@ -940,7 +950,7 @@ def _generar_inventario_general_pdf(request, solo_excedentes=False):
                 splitByRow=1, hAlign='CENTER',
             )
             tabla.setStyle(TableStyle([
-                ('BACKGROUND', (0, 0), (-1, 0), colors.darkred),
+                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#10493E')),
                 ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
                 ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
                 ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
@@ -1046,6 +1056,8 @@ def api_reportes_kpis(request):
         fecha_inicio = fecha_fin - timedelta(days=90)
         if request.GET.get('fecha_inicio'): fecha_inicio = datetime.strptime(request.GET.get('fecha_inicio'), '%Y-%m-%d').date()
         if request.GET.get('fecha_fin'): fecha_fin = datetime.strptime(request.GET.get('fecha_fin'), '%Y-%m-%d').date()
+        if fecha_inicio > fecha_fin:
+            return JsonResponse({'success': False, 'error': 'La fecha inicial no puede ser posterior a la fecha final.'}, status=400)
 
         fecha_inicio_dt = make_aware(datetime.combine(fecha_inicio, datetime.min.time()))
         fecha_fin_dt = make_aware(datetime.combine(fecha_fin, datetime.max.time()))
@@ -1105,6 +1117,18 @@ def api_reportes_salidas(request):
                 request.GET.get('fecha_fin'),
                 '%Y-%m-%d'
             ).date()
+        if fecha_inicio > fecha_fin:
+            return JsonResponse({'success': False, 'error': 'La fecha inicial no puede ser posterior a la fecha final.'}, status=400)
+
+        try:
+            pagina = max(int(request.GET.get('page', 1)), 1)
+            tamano_pagina = min(max(int(request.GET.get('page_size', 25)), 10), 100)
+        except (TypeError, ValueError):
+            pagina, tamano_pagina = 1, 25
+        # Se toman únicamente los candidatos necesarios de cada fuente antes
+        # de combinarlas. Cualquier registro de la página N debe estar entre
+        # los N × tamaño más recientes de su propia fuente.
+        limite_fuente = pagina * tamano_pagina
 
         datos_salidas = []
 
@@ -1115,6 +1139,8 @@ def api_reportes_salidas(request):
             .select_related('receta__paciente', 'receta__surtido_por', 'medicamento', 'lote')
             .order_by('-receta__fecha_surtido')
         )
+        total_recetas = salidas_receta.count()
+        salidas_receta = salidas_receta[:limite_fuente]
 
         for item in salidas_receta:
             fecha_str = item.receta.fecha_surtido.strftime('%Y-%m-%d')
@@ -1166,22 +1192,23 @@ def api_reportes_salidas(request):
             })
 
         # ===== SALIDAS POR TRANSFERENCIA =====
-            fecha_inicio_dt = make_aware(datetime.combine(fecha_inicio, datetime.min.time()))
-            fecha_fin_dt = make_aware(datetime.combine(fecha_fin, datetime.max.time()))
-
-            salidas_transferencia = (
-                DetalleSalidaTransferencia.objects
-                .filter(
-                    transferencia__fecha__gte=fecha_inicio_dt,
-                    transferencia__fecha__lte=fecha_fin_dt
-                )
-                .select_related(
-                    'transferencia__institucion_destino',
-                    'transferencia__autorizado_por',
-                    'lote__medicamento'
-                )
-                .order_by('-transferencia__fecha')
+        fecha_inicio_dt = make_aware(datetime.combine(fecha_inicio, datetime.min.time()))
+        fecha_fin_dt = make_aware(datetime.combine(fecha_fin, datetime.max.time()))
+        salidas_transferencia = (
+            DetalleSalidaTransferencia.objects
+            .filter(
+                transferencia__fecha__gte=fecha_inicio_dt,
+                transferencia__fecha__lte=fecha_fin_dt
             )
+            .select_related(
+                'transferencia__institucion_destino',
+                'transferencia__autorizado_por',
+                'lote__medicamento'
+            )
+            .order_by('-transferencia__fecha')
+        )
+        total_transferencias = salidas_transferencia.count()
+        salidas_transferencia = salidas_transferencia[:limite_fuente]
 
         for item in salidas_transferencia:
             fecha_str = item.transferencia.fecha.strftime('%Y-%m-%d')
@@ -1221,10 +1248,15 @@ def api_reportes_salidas(request):
             reverse=True
         )
 
+        total = total_recetas + total_transferencias
+        inicio = (pagina - 1) * tamano_pagina
         return JsonResponse({
             'success': True,
-            'data': datos_salidas,
-            'total': len(datos_salidas)
+            'data': datos_salidas[inicio:inicio + tamano_pagina],
+            'total': total,
+            'page': pagina,
+            'page_size': tamano_pagina,
+            'total_pages': (total + tamano_pagina - 1) // tamano_pagina,
         })
 
     except Exception as e:
@@ -1506,7 +1538,7 @@ def exportar_registro_recetas_pdf(request):
         hAlign='CENTER',
     )
     tabla.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#8B0000')),
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#10493E')),
         ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
         ('VALIGN', (0, 0), (-1, -1), 'TOP'),
         ('GRID', (0, 0), (-1, -1), 0.35, colors.grey),
@@ -1558,12 +1590,12 @@ def exportar_registro_recetas_excel(request):
     worksheet = workbook.add_worksheet('Registro de Recetas')
 
     title_format = workbook.add_format({
-        'bg_color': '#8B0000', 'font_color': 'white', 'bold': True,
+        'bg_color': '#10493E', 'font_color': 'white', 'bold': True,
         'align': 'center', 'valign': 'vcenter', 'font_size': 14,
     })
     meta_format = workbook.add_format({'italic': True, 'align': 'left', 'font_size': 10})
     header_format = workbook.add_format({
-        'bg_color': '#8B0000', 'font_color': 'white', 'bold': True,
+        'bg_color': '#10493E', 'font_color': 'white', 'bold': True,
         'align': 'center', 'valign': 'vcenter', 'border': 1, 'text_wrap': True,
     })
     text_format = workbook.add_format({
@@ -1599,8 +1631,9 @@ def exportar_registro_recetas_excel(request):
     logo_path = os.path.join(
         settings.BASE_DIR, 'farmacia', 'static', 'farmacia', 'img', 'logo.jpg'
     )
+    worksheet.set_row_pixels(0, 100)
     if os.path.exists(logo_path):
-        worksheet.insert_image('A1', logo_path, {'x_scale': 0.75, 'y_scale': 0.75})
+        worksheet.insert_image('A1', logo_path, {'x_scale': 0.55, 'y_scale': 0.55})
 
     etiqueta_estado = 'Todas' if estado == 'todos' else dict(Receta.ESTADO_CHOICES)[estado]
     usuario = (request.user.get_full_name() or request.user.username).strip()
@@ -1838,7 +1871,7 @@ def exportar_medicamentos_sin_movimiento_pdf(request):
         )
 
         tabla.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#8B0000")),
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#10493E")),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
             ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
             ('VALIGN', (0, 0), (-1, -1), 'TOP'),
@@ -1911,7 +1944,7 @@ def exportar_medicamentos_sin_movimiento_excel(request):
         worksheet = workbook.add_worksheet('Sin Movimiento')
 
         header_format = workbook.add_format({
-            'bg_color': '#8B0000',
+            'bg_color': '#10493E',
             'font_color': 'white',
             'bold': True,
             'align': 'center',
@@ -1921,7 +1954,7 @@ def exportar_medicamentos_sin_movimiento_excel(request):
         })
 
         title_format = workbook.add_format({
-            'bg_color': '#8B0000',
+            'bg_color': '#10493E',
             'font_color': 'white',
             'bold': True,
             'align': 'center',
@@ -1958,9 +1991,10 @@ def exportar_medicamentos_sin_movimiento_excel(request):
             settings.BASE_DIR,
             'farmacia', 'static', 'farmacia', 'img', 'logo.jpg'
         )
+        worksheet.set_row_pixels(0, 111)
         if os.path.exists(logo_path):
             try:
-                worksheet.insert_image('A1', logo_path, {'x_scale': 0.8, 'y_scale': 0.8})
+                worksheet.insert_image('A1', logo_path, {'x_scale': 0.6, 'y_scale': 0.6})
             except Exception:
                 pass
 
@@ -2063,6 +2097,8 @@ def api_reportes_medicamentos_top(request):
         fecha_inicio = fecha_fin - timedelta(days=90)
         if request.GET.get('fecha_inicio'): fecha_inicio = datetime.strptime(request.GET.get('fecha_inicio'), '%Y-%m-%d').date()
         if request.GET.get('fecha_fin'): fecha_fin = datetime.strptime(request.GET.get('fecha_fin'), '%Y-%m-%d').date()
+        if fecha_inicio > fecha_fin:
+            return JsonResponse({'success': False, 'error': 'La fecha inicial no puede ser posterior a la fecha final.'}, status=400)
         
         medicamentos_top = RecetaMedicamento.objects.filter(receta__fecha_surtido__range=[fecha_inicio, fecha_fin]).values('medicamento__id', 'medicamento__descripcion', 'medicamento__clave').annotate(total_dispensado=Sum('cantidad_surtida')).order_by('-total_dispensado')[:10]
         
@@ -2082,10 +2118,71 @@ def api_reportes_pacientes_frecuentes(request):
         fecha_inicio = fecha_fin - timedelta(days=90)
         if request.GET.get('fecha_inicio'): fecha_inicio = datetime.strptime(request.GET.get('fecha_inicio'), '%Y-%m-%d').date()
         if request.GET.get('fecha_fin'): fecha_fin = datetime.strptime(request.GET.get('fecha_fin'), '%Y-%m-%d').date()
+        if fecha_inicio > fecha_fin:
+            return JsonResponse({'success': False, 'error': 'La fecha inicial no puede ser posterior a la fecha final.'}, status=400)
         
-        pacientes_top = Receta.objects.filter(fecha_surtido__range=[fecha_inicio, fecha_fin]).values('paciente__id', 'paciente__nombre_completo').annotate(total_visitas=Count('id'), total_medicamentos=Sum('recetamedicamento__cantidad_surtida'), ultima_visita=Max('fecha_surtido')).order_by('-total_visitas')[:10]
-        
-        datos = [{'paciente': pac['paciente__nombre_completo'], 'visitas': pac['total_visitas'], 'medicamentos': pac['total_medicamentos'] or 0, 'ultima_visita': pac['ultima_visita'].strftime('%Y-%m-%d') if pac['ultima_visita'] else 'N/A', 'gasto_total': 0} for pac in pacientes_top]
+        # Este reporte representa únicamente dispensaciones a pacientes. Los
+        # colectivos de reposición usan un paciente técnico ``STOCK - ...`` y
+        # no deben aparecer como personas atendidas.
+        recetas_paciente = (
+            Receta.objects
+            .filter(
+                fecha_surtido__range=[fecha_inicio, fecha_fin],
+                recetamedicamento__cantidad_surtida__gt=0,
+            )
+            .exclude(paciente__curp='STCK000000HDFXXX00')
+            .exclude(paciente__nombre_completo__istartswith='STOCK -')
+        )
+        pacientes_top = list(
+            recetas_paciente
+            .values('paciente__id', 'paciente__nombre_completo')
+            .annotate(
+                total_visitas=Count('id', distinct=True),
+                medicamentos_distintos=Count(
+                    'recetamedicamento__medicamento_id', distinct=True
+                ),
+                ultima_visita=Max('fecha_surtido'),
+                gasto_total=Sum('recetamedicamento__precio_total'),
+            )
+            .order_by('-total_visitas', 'paciente__nombre_completo')[:10]
+        )
+
+        ids_pacientes = [pac['paciente__id'] for pac in pacientes_top]
+        detalle_por_paciente = defaultdict(list)
+        if ids_pacientes:
+            detalle_medicamentos = (
+                RecetaMedicamento.objects
+                .filter(
+                    receta__in=recetas_paciente,
+                    receta__paciente_id__in=ids_pacientes,
+                    cantidad_surtida__gt=0,
+                )
+                .values(
+                    'receta__paciente_id', 'medicamento__clave',
+                    'medicamento__descripcion',
+                )
+                .annotate(cantidad=Sum('cantidad_surtida'))
+                .order_by('receta__paciente_id', 'medicamento__descripcion')
+            )
+            for detalle in detalle_medicamentos:
+                detalle_por_paciente[detalle['receta__paciente_id']].append({
+                    'clave': detalle['medicamento__clave'],
+                    'medicamento': detalle['medicamento__descripcion'],
+                    'cantidad': detalle['cantidad'] or 0,
+                })
+
+        datos = [{
+            'paciente_id': pac['paciente__id'],
+            'paciente': pac['paciente__nombre_completo'],
+            'visitas': pac['total_visitas'],
+            'medicamentos': pac['medicamentos_distintos'] or 0,
+            'ultima_visita': (
+                pac['ultima_visita'].strftime('%Y-%m-%d')
+                if pac['ultima_visita'] else 'N/A'
+            ),
+            'gasto_total': float(pac['gasto_total'] or 0),
+            'detalle_medicamentos': detalle_por_paciente[pac['paciente__id']],
+        } for pac in pacientes_top]
         return JsonResponse({'success': True, 'data': datos})
     except Exception as e:
         return JsonResponse({'success': False, 'error': str(e)}, status=500)
@@ -2097,14 +2194,73 @@ def api_reportes_pacientes_frecuentes(request):
 @permission_required('farmacia.view_reportes', raise_exception=True)
 def api_reportes_tendencias(request):
     try:
-        fecha_fin = timezone.now().date()
-        fecha_inicio = fecha_fin - timedelta(days=365)
+        hoy = timezone.localdate()
+        anio_actual = hoy.year
+        tiene_registros_2024 = RecetaMedicamento.objects.filter(
+            receta__fecha_surtido__year=2024
+        ).exists()
+        anio_inicial = 2024 if tiene_registros_2024 else 2025
+        anios_disponibles = list(range(anio_actual, anio_inicial - 1, -1))
+
+        anio_parametro = request.GET.get('anio')
+        if anio_parametro:
+            try:
+                anio = int(anio_parametro)
+            except ValueError:
+                return JsonResponse(
+                    {'success': False, 'error': 'El año seleccionado no es válido.'},
+                    status=400,
+                )
+            fecha_inicio = datetime(anio, 1, 1).date()
+            fecha_fin = min(datetime(anio, 12, 31).date(), hoy)
+        else:
+            # Mantiene compatibilidad con consumidores que todavía usan rango.
+            fecha_fin = hoy
+            fecha_inicio = fecha_fin - timedelta(days=365)
+            if request.GET.get('fecha_inicio'):
+                fecha_inicio = datetime.strptime(request.GET['fecha_inicio'], '%Y-%m-%d').date()
+            if request.GET.get('fecha_fin'):
+                fecha_fin = datetime.strptime(request.GET['fecha_fin'], '%Y-%m-%d').date()
+            anio = fecha_fin.year
+        if fecha_inicio > fecha_fin:
+            return JsonResponse({'success': False, 'error': 'La fecha inicial no puede ser posterior a la fecha final.'}, status=400)
+
+        salidas = RecetaMedicamento.objects.filter(
+            receta__fecha_surtido__range=[fecha_inicio, fecha_fin]
+        )
+        salidas_por_mes = salidas.annotate(
+            mes=TruncMonth('receta__fecha_surtido')
+        ).values('mes').annotate(total=Count('id')).order_by('mes')
+        salidas_por_dia = salidas.annotate(
+            dia=ExtractWeekDay('receta__fecha_surtido')
+        ).values('dia').annotate(total=Count('id'))
         
-        salidas_por_mes = RecetaMedicamento.objects.filter(receta__fecha_surtido__range=[fecha_inicio, fecha_fin]).annotate(mes=TruncMonth('receta__fecha_surtido')).values('mes').annotate(total=Count('id')).order_by('mes')
-        
-        meses = [item['mes'].strftime('%b %Y') for item in salidas_por_mes]
-        totales = [item['total'] for item in salidas_por_mes]
-        return JsonResponse({'success': True, 'meses': meses, 'totales': totales})
+        totales_por_mes = {
+            item['mes'].month: item['total']
+            for item in salidas_por_mes
+        }
+        ultimo_mes = fecha_fin.month
+        nombres_meses = [
+            'Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun',
+            'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic',
+        ]
+        meses = [nombres_meses[mes - 1] for mes in range(1, ultimo_mes + 1)]
+        totales = [totales_por_mes.get(mes, 0) for mes in range(1, ultimo_mes + 1)]
+        dias_semana = [0] * 7
+        for item in salidas_por_dia:
+            # ExtractWeekDay: domingo=1; la pantalla comienza en lunes.
+            dias_semana[(item['dia'] + 5) % 7] = item['total']
+        return JsonResponse({
+            'success': True,
+            'meses': meses,
+            'totales': totales,
+            'dias_semana': dias_semana,
+            'anio': anio,
+            'anios_disponibles': anios_disponibles,
+            'en_curso': anio == anio_actual,
+            'fecha_inicio': fecha_inicio.isoformat(),
+            'fecha_corte': fecha_fin.isoformat(),
+        })
     except Exception as e:
         return JsonResponse({'success': False, 'error': str(e)}, status=500)
     
@@ -2504,7 +2660,7 @@ def exportar_medicamentos_lento_movimiento_pdf(request):
         )
 
         tabla.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#8B0000")),
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#10493E")),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
             ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
             ('VALIGN', (0, 0), (-1, -1), 'TOP'),
@@ -2659,7 +2815,7 @@ def exportar_medicamentos_lento_movimiento_excel(request):
         worksheet = workbook.add_worksheet('Lento Movimiento')
 
         header_format = workbook.add_format({
-            'bg_color': '#8B0000',
+            'bg_color': '#10493E',
             'font_color': 'white',
             'bold': True,
             'align': 'center',
@@ -2669,7 +2825,7 @@ def exportar_medicamentos_lento_movimiento_excel(request):
         })
 
         title_format = workbook.add_format({
-            'bg_color': '#8B0000',
+            'bg_color': '#10493E',
             'font_color': 'white',
             'bold': True,
             'align': 'center',
@@ -2717,9 +2873,10 @@ def exportar_medicamentos_lento_movimiento_excel(request):
             settings.BASE_DIR,
             'farmacia', 'static', 'farmacia', 'img', 'logo.jpg'
         )
+        worksheet.set_row_pixels(0, 116)
         if os.path.exists(logo_path):
             try:
-                worksheet.insert_image('A1', logo_path, {'x_scale': 0.8, 'y_scale': 0.8})
+                worksheet.insert_image('A1', logo_path, {'x_scale': 0.65, 'y_scale': 0.65})
             except Exception:
                 pass
 

@@ -27,7 +27,7 @@ from .models import (
     Medicamento, Paciente, Presentacion, Receta, RecetaMedicamento,
     MedicamentoNoSurtido, MedicamentoNoDisponibleTransferencia,
     SalidaTransferencia, UsuarioPersonalizado, CatalogoAntibioticosWHO,
-    TrabajoRespaldo,
+    TrabajoRespaldo, ConfiguracionGrupoAcceso,
 )
 from enfermeria.models import Colectivo, ColectivoMedicamento
 from auditoria.models import Bitacora
@@ -173,7 +173,7 @@ class CPMCalculadoTests(DatosFarmaciaMixin, TestCase):
         self.assertEqual(cpm.valor, 4)  # ceil((4 + 3 + 3) / 3)
         self.assertIsNone(cpm.actualizado_por)
 
-    @override_settings(ALERTAS_STOCK_DESTINATARIOS=['alertas@example.com'])
+    @override_settings(CORREO_FARMACIA='farmacia@example.com')
     def test_alerta_recalcula_cpm_y_compara_con_existencia_total(self):
         hoy = date.today()
         self.registrar_consumo('REC-ALERTA-CPM', hoy, 18)
@@ -191,7 +191,20 @@ class CPMCalculadoTests(DatosFarmaciaMixin, TestCase):
         )
         self.assertEqual(resultado, 'Alertas enviadas: 1')
         self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['farmacia@example.com'])
         self.assertIn('Existencia: 3 | CPM: 6 | 50.0%', mail.outbox[0].body)
+
+    @override_settings(CORREO_FARMACIA='farmacia@example.com')
+    def test_alerta_inmediata_se_envia_sin_celery(self):
+        self.registrar_consumo('REC-ALERTA-INMEDIATA', date.today(), 18)
+        actualizar_cpm_medicamento(self.medicamento.id)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.crear_lote(existencia=3)
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['farmacia@example.com'])
+        self.assertIn('Stock BAJO', mail.outbox[0].subject)
 
     def test_estado_usa_cpm_stock_maximo_y_excedente(self):
         casos = (
@@ -1231,6 +1244,7 @@ class PerfilesYContrasenasTests(TestCase):
         ti = UsuarioPersonalizado.objects.create_superuser(
             username='ti-admin', password='TemporalSegura123!', rol='PENDIENTE'
         )
+        grupo_base = Group.objects.get(name='Enfermero/a')
         self.client.force_login(ti)
         response = self.client.post(
             reverse('admin:farmacia_usuariopersonalizado_add'),
@@ -1238,7 +1252,7 @@ class PerfilesYContrasenasTests(TestCase):
                 'username': 'usuario-nuevo',
                 'password1': 'TemporalSegura123!',
                 'password2': 'TemporalSegura123!',
-                'rol': 'ENFERMERIA',
+                'groups': [str(grupo_base.pk)],
                 'is_active': 'on',
                 '_save': 'Guardar',
             },
@@ -1246,16 +1260,71 @@ class PerfilesYContrasenasTests(TestCase):
         self.assertEqual(response.status_code, 302, response.content)
         usuario = UsuarioPersonalizado.objects.get(username='usuario-nuevo')
         self.assertTrue(usuario.requiere_cambio_contrasena)
+        self.assertEqual(usuario.rol, 'ENFERMERIA')
         self.assertEqual(list(usuario.groups.values_list('name', flat=True)), ['Enfermero/a'])
+
+    def test_ti_restablece_contrasena_temporal_sin_editar_el_hash(self):
+        ti = UsuarioPersonalizado.objects.create_superuser(
+            username='ti-restablece', password='PruebaSegura123!', rol='PENDIENTE'
+        )
+        usuario = self.crear_usuario('FARMACIA', 'usuario-sin-acceso')
+        self.client.force_login(ti)
+
+        url_edicion = reverse('admin:farmacia_usuariopersonalizado_change', args=[usuario.pk])
+        respuesta = self.client.get(url_edicion)
+        self.assertContains(respuesta, '../password/')
+        self.assertNotContains(respuesta, 'value="TemporalSegura123!"')
+
+        respuesta = self.client.post(f'{url_edicion}password/', {
+            'password1': 'NuevaTemporal456!',
+            'password2': 'NuevaTemporal456!',
+        })
+        self.assertEqual(respuesta.status_code, 302, respuesta.content)
+
+        usuario.refresh_from_db()
+        self.assertTrue(usuario.check_password('NuevaTemporal456!'))
+        self.assertFalse(usuario.check_password('TemporalSegura123!'))
+        self.assertTrue(usuario.requiere_cambio_contrasena)
+
+    def test_admin_muestra_origen_de_permisos_y_excepciones_por_grupo(self):
+        ti = UsuarioPersonalizado.objects.create_superuser(
+            username='ti-detalle', password='TemporalSegura123!', rol='PENDIENTE'
+        )
+        grupo_base = Group.objects.get(name='Enfermero/a')
+        permiso = Permission.objects.get(
+            content_type__app_label='farmacia', codename='export_reportes'
+        )
+        excepcion = Group.objects.create(name='Exportación temporal de reportes')
+        excepcion.permissions.add(permiso)
+        ConfiguracionGrupoAcceso.objects.create(
+            grupo=excepcion,
+            tipo=ConfiguracionGrupoAcceso.Tipo.EXCEPCION,
+            descripcion='Autorización temporal para exportar reportes de enfermería.',
+        )
+        usuario = UsuarioPersonalizado.objects.create_user(
+            username='con-excepcion', password='TemporalSegura123!', rol='PENDIENTE',
+        )
+        usuario.groups.add(grupo_base, excepcion)
+        usuario.rol = 'ENFERMERIA'
+        usuario.save(update_fields=['rol'])
+
+        self.client.force_login(ti)
+        response = self.client.get(
+            reverse('admin:farmacia_usuariopersonalizado_change', args=[usuario.pk])
+        )
+        self.assertContains(response, 'Permisos efectivos y origen')
+        self.assertContains(response, 'Exportación temporal de reportes')
+        self.assertContains(response, 'Farmacia — Puede exportar reportes a Excel/PDF')
 
     def test_matriz_de_acceso_no_permite_cruzar_modulos(self):
         jefe_farmacia = self.crear_usuario('JEFE_FARMACIA', 'jefe-farmacia')
         jefe_enfermeria = self.crear_usuario('JEFE_ENFERMERIA', 'jefe-enfermeria')
         farmaceutico = self.crear_usuario('FARMACIA', 'farmaceutico')
         enfermero = self.crear_usuario('ENFERMERIA', 'enfermero')
+        medico = self.crear_usuario('MEDICO', 'medico')
 
         self.client.force_login(jefe_farmacia)
-        self.assertEqual(self.client.get(reverse('entrada_medicamentos')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('entrada_medicamentos')).status_code, 200)
         self.assertEqual(self.client.get(reverse('lista_colectivos_farmacia')).status_code, 200)
 
         self.client.force_login(jefe_enfermeria)
@@ -1265,11 +1334,68 @@ class PerfilesYContrasenasTests(TestCase):
 
         self.client.force_login(farmaceutico)
         self.assertEqual(self.client.get(reverse('enfermeria_principal')).status_code, 403)
-        self.assertEqual(self.client.get(reverse('farmacia_g')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('farmacia_g')).status_code, 200)
 
         self.client.force_login(enfermero)
         self.assertEqual(self.client.get(reverse('inv_gene_f')).status_code, 200)
         self.assertEqual(self.client.get(reverse('farmacia')).status_code, 403)
+
+        self.client.force_login(medico)
+        respuesta = self.client.get(reverse('inv_gene_f'))
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertNotContains(respuesta, 'Exportar')
+        self.assertNotContains(respuesta, 'Eliminar medicamento')
+        self.assertEqual(self.client.get(reverse('inventario_general_pagina')).status_code, 200)
+        self.assertEqual(self.client.get(reverse('farmacia')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('farmacia_g')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('inventario_antibioticos')).status_code, 200)
+        self.assertEqual(self.client.get(reverse('alertas')).status_code, 403)
+        self.assertEqual(self.client.get(reverse('reportes_farmacia')).status_code, 403)
+        self.assertEqual(
+            self.client.get(reverse('exportar_inventario_general_excel')).status_code,
+            403,
+        )
+
+    def test_inicio_muestra_solo_las_opciones_visibles_por_perfil(self):
+        casos = (
+            ('JEFE_FARMACIA', 'ui-jefe-farmacia', ('Farmacia', 'Inventario general', 'Inventario de antibióticos'), ('Enfermería',)),
+            ('JEFE_ENFERMERIA', 'ui-jefe-enfermeria', ('Enfermería', 'Inventario general', 'Inventario de antibióticos'), ('Farmacia',)),
+            ('FARMACIA', 'ui-farmaceutico', ('Farmacia', 'Inventario general', 'Inventario de antibióticos'), ('Enfermería',)),
+            ('ENFERMERIA', 'ui-enfermero', ('Enfermería', 'Inventario general', 'Inventario de antibióticos'), ('Farmacia',)),
+            ('MEDICO', 'ui-medico', ('Inventario general', 'Inventario de antibióticos'), ('Farmacia', 'Enfermería')),
+        )
+
+        for rol, username, visibles, ocultos in casos:
+            with self.subTest(rol=rol):
+                self.client.force_login(self.crear_usuario(rol, username))
+                respuesta = self.client.get(reverse('principal'))
+                self.assertEqual(respuesta.status_code, 200)
+                for etiqueta in visibles:
+                    self.assertContains(respuesta, etiqueta)
+                for etiqueta in ocultos:
+                    self.assertNotContains(respuesta, etiqueta)
+
+    def test_enfermero_y_medico_no_ven_indicadores_exclusivos_de_farmacia(self):
+        for rol, username in (
+            ('ENFERMERIA', 'consulta-enfermero'),
+            ('MEDICO', 'consulta-medico'),
+        ):
+            with self.subTest(rol=rol):
+                self.client.force_login(self.crear_usuario(rol, username))
+
+                general = self.client.get(reverse('inv_gene_f'))
+                self.assertEqual(general.status_code, 200)
+                self.assertNotContains(general, 'CPM')
+                self.assertNotContains(general, 'Estado Stock')
+                self.assertNotContains(general, 'Stock Adecuado')
+
+                antibioticos = self.client.get(reverse('inventario_antibioticos'))
+                self.assertEqual(antibioticos.status_code, 200)
+                self.assertNotContains(antibioticos, 'Gramos/Pieza')
+                self.assertNotContains(antibioticos, 'Consumo Total')
+                self.assertNotContains(antibioticos, 'Valor ATC')
+                self.assertNotContains(antibioticos, 'DDD/ATC')
+                self.assertNotContains(antibioticos, 'Balance mensual de consumo')
 
 
 class PruebasLiberacionAccesoTests(DatosFarmaciaMixin, TestCase):
@@ -1287,10 +1413,11 @@ class PruebasLiberacionAccesoTests(DatosFarmaciaMixin, TestCase):
             nombre_completo='Paciente P3', curp='P3PRUEBA1234567890',
             fecha_nacimiento=date(1990, 1, 1),
         )
-        from enfermeria.models import Colectivo
+        from enfermeria.models import Colectivo, Servicio
+        self.servicio, _ = Servicio.objects.get_or_create(nombre='Urgencias')
         self.colectivo = Colectivo.objects.create(
             tipo_colectivo='PACIENTE', paciente=self.paciente, numero_cama='P3-01',
-            servicio='Urgencias', enfermero_solicitante=self.jefe_enfermeria,
+            servicio=self.servicio, enfermero_solicitante=self.jefe_enfermeria,
             estado='PENDIENTE',
         )
 
@@ -1309,8 +1436,8 @@ class PruebasLiberacionAccesoTests(DatosFarmaciaMixin, TestCase):
                 {
                     'lista_colectivos_farmacia': 200,
                     'farmacia_g': 200,
-                    'entrada_medicamentos': 403,
-                    'carga_masiva': 403,
+                    'entrada_medicamentos': 200,
+                    'carga_masiva': 200,
                     'enfermeria_principal': 403,
                     'panel_backups': 403,
                 },
@@ -1332,7 +1459,7 @@ class PruebasLiberacionAccesoTests(DatosFarmaciaMixin, TestCase):
                     'farmacia': 200,
                     'entrada_medicamentos': 200,
                     'registro_medicamento': 200,
-                    'editar_lote': 403,
+                    'editar_lote': 200,
                     'carga_masiva': 403,
                     'enfermeria_principal': 403,
                 },

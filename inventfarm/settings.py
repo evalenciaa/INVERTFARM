@@ -2,7 +2,6 @@ import pymysql
 import os
 pymysql.install_as_MySQLdb()
 from pathlib import Path
-from celery.schedules import crontab
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -34,10 +33,10 @@ INSTALLED_APPS = [
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'farmacia.authentication.InventFarmJWTAuthentication',
-    ),  # ✅ FALTABA CERRAR TUPLA
-}  # ✅ FALTABA CERRAR DICCIONARIO
+    ), 
+}  
 
-MIDDLEWARE = [  # ✅ FALTABA CORCHETE DE APERTURA
+MIDDLEWARE = [ 
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -81,6 +80,7 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'farmacia.context_processors.navegacion_visible',
             ],
         },
     },
@@ -173,20 +173,9 @@ EMAIL_USE_TLS = True
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD')
 DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
-ALERTAS_STOCK_DESTINATARIOS = [
-    email.strip()
-    for email in os.getenv('ALERTAS_STOCK_DESTINATARIOS', '').split(',')
-    if email.strip()
-]
-
-# Celery
-CELERY_BROKER_URL = 'redis://localhost:6379/0'
-CELERY_BEAT_SCHEDULE = {
-    'verificar-alertas-cpm': {
-        'task': 'farmacia.tasks.verificar_alertas_cpm',
-        'schedule': crontab(hour=8, minute=0),
-    },
-}
+# Destinatario único para avisos operativos de farmacia: colectivos y CPM.
+# Debe definirse en .env; no se aceptan listas para evitar envíos accidentales.
+CORREO_FARMACIA = os.getenv('CORREO_FARMACIA', '').strip()
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 

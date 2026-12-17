@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 
 from django.contrib.auth.models import Group, Permission
+from django.db.models.deletion import ProtectedError
 from django.test import TestCase
 from django.urls import reverse
 
@@ -9,7 +10,8 @@ from farmacia.models import (
     UsuarioPersonalizado,
 )
 
-from .models import Colectivo, ColectivoMedicamento
+from .models import Colectivo, ColectivoMedicamento, Servicio
+from .forms import ColectivoForm
 
 
 class FlujoColectivosTests(TestCase):
@@ -49,9 +51,10 @@ class FlujoColectivosTests(TestCase):
             lote_codigo='COL-001', fecha_caducidad=date.today() + timedelta(days=180),
             existencia=10, presentacion=self.presentacion, costo_unitario='5.00'
         )
+        self.servicio, _ = Servicio.objects.get_or_create(nombre='Urgencias')
         self.colectivo = Colectivo.objects.create(
             tipo_colectivo='PACIENTE', paciente=self.paciente,
-            numero_cama='C-01', servicio='Urgencias',
+            numero_cama='C-01', servicio=self.servicio,
             enfermero_solicitante=self.enfermero, estado='EN_REVISION'
         )
         self.item = ColectivoMedicamento.objects.create(
@@ -65,6 +68,19 @@ class FlujoColectivosTests(TestCase):
             reverse('detalle_colectivo_enfermeria', args=[self.colectivo.id])
         )
         self.assertEqual(response.status_code, 404)
+
+    def test_catalogo_muestra_solo_servicios_activos_en_colectivos_nuevos(self):
+        inactivo = Servicio.objects.create(nombre='Servicio suspendido', activo=False)
+
+        formulario = ColectivoForm()
+        servicios = list(formulario.fields['servicio'].queryset)
+
+        self.assertIn(self.servicio, servicios)
+        self.assertNotIn(inactivo, servicios)
+
+    def test_servicio_con_colectivos_no_se_puede_eliminar(self):
+        with self.assertRaises(ProtectedError):
+            self.servicio.delete()
 
     def test_flujo_responder_y_completar_descuenta_inventario(self):
         self.client.force_login(self.farmaceutico)
@@ -119,6 +135,39 @@ class FlujoColectivosTests(TestCase):
         self.assertEqual(self.colectivo.estado, 'COMPLETADO')
         self.assertTrue(self.item.disponible)
         self.assertEqual(self.lote.existencia, 6)
+
+    def test_completar_colectivo_agota_lote_fefo_y_continua_en_siguiente(self):
+        """Un surtido puede abarcar lotes sin dejar existencias próximas a caducar."""
+        self.item.cantidad_solicitada = 20
+        self.item.save(update_fields=['cantidad_solicitada'])
+        self.lote.existencia = 10
+        self.lote.save(update_fields=['existencia'])
+        lote_siguiente = Lote.objects.create(
+            id='LOT-COLECTIVO-SIGUIENTE', medicamento=self.medicamento,
+            lote_codigo='COL-002', fecha_caducidad=date.today() + timedelta(days=360),
+            existencia=15, presentacion=self.presentacion, costo_unitario='7.00',
+        )
+        self.client.force_login(self.farmaceutico)
+
+        response = self.client.post(
+            reverse('completar_colectivo', args=[self.colectivo.id]),
+            {
+                f'cantidad_surtida_{self.item.id}': '20',
+                f'lote_id_{self.item.id}': [self.lote.id, lote_siguiente.id],
+                f'cantidad_lote_{self.item.id}': ['10', '10'],
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.lote.refresh_from_db()
+        lote_siguiente.refresh_from_db()
+        self.assertEqual((self.lote.existencia, lote_siguiente.existencia), (0, 5))
+        receta = Receta.objects.get(id_folio=self.colectivo.folio)
+        renglones = receta.recetamedicamento_set.order_by('lote__fecha_caducidad')
+        self.assertEqual(
+            list(renglones.values_list('lote_id', 'cantidad_surtida')),
+            [(self.lote.id, 10), (lote_siguiente.id, 10)],
+        )
 
     def test_no_se_puede_completar_dos_veces(self):
         self.colectivo.estado = 'COMPLETADO'
@@ -296,7 +345,7 @@ class FlujoColectivosTests(TestCase):
             'tipo_colectivo': 'PACIENTE',
             'paciente': self.paciente.id,
             'numero_cama': 'C-02',
-            'servicio': 'Urgencias',
+            'servicio': str(self.servicio.pk),
             'medicamento_id[]': [str(antibiotico.id)],
             'cantidad[]': ['2'],
         })
@@ -345,7 +394,7 @@ class FlujoColectivosTests(TestCase):
             'tipo_colectivo': 'PACIENTE',
             'paciente': self.paciente.id,
             'numero_cama': 'C-03',
-            'servicio': 'Urgencias',
+            'servicio': str(self.servicio.pk),
             'medicamento_id[]': [str(antibiotico.id), str(con_atc.id)],
             'cantidad[]': ['2', '1'],
         })
@@ -381,7 +430,7 @@ class FlujoColectivosTests(TestCase):
             'tipo_colectivo': 'PACIENTE',
             'paciente': self.paciente.id,
             'numero_cama': 'C-04',
-            'servicio': 'Urgencias',
+            'servicio': str(self.servicio.pk),
             'medicamento_id[]': [str(self.medicamento.id)],
             'cantidad[]': ['2'],
         })
@@ -403,7 +452,7 @@ class FlujoColectivosTests(TestCase):
         )
         colectivo_antibiotico = Colectivo.objects.create(
             tipo_colectivo='PACIENTE', paciente=self.paciente,
-            numero_cama='C-05', servicio='Urgencias',
+            numero_cama='C-05', servicio=self.servicio,
             enfermero_solicitante=self.enfermero, estado='PENDIENTE',
         )
         item_antibiotico = ColectivoMedicamento.objects.create(

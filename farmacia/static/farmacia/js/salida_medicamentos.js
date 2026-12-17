@@ -11,6 +11,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
     const institucionInput = document.getElementById('institucion-input');
     const institucionHidden = document.getElementById('institucion-id-hidden');
+    const actualizarIndicadorObligatorio = (campo, obligatorio) => {
+        document.querySelector(`label[for="${campo.id}"]`)
+            ?.classList.toggle('required', obligatorio);
+    };
 
     // Selectores - Paso 1: Datos del Paciente
     const formPaciente = document.getElementById('form-salida-final');
@@ -495,21 +499,29 @@ function seleccionarTipoSalida(tipo) {
     if (tipo === 'TRANSFERENCIA') {
         nombreInput.required = false;
         nombreInput.disabled = true;
+        actualizarIndicadorObligatorio(nombreInput, false);
         nacimientoInput.required = false;
         nacimientoInput.disabled = true;
+        actualizarIndicadorObligatorio(nacimientoInput, false);
         origenSelect.required = false;
         origenSelect.disabled = true;
+        actualizarIndicadorObligatorio(origenSelect, false);
         institucionInput.required = true;
         institucionInput.disabled = false;
+        actualizarIndicadorObligatorio(institucionInput, true);
     } else {
         nombreInput.required = true;
         nombreInput.disabled = false;
+        actualizarIndicadorObligatorio(nombreInput, true);
         nacimientoInput.required = true;
         nacimientoInput.disabled = false;
+        actualizarIndicadorObligatorio(nacimientoInput, true);
         origenSelect.required = true;
         origenSelect.disabled = false;
+        actualizarIndicadorObligatorio(origenSelect, true);
         institucionInput.required = false;
         institucionInput.disabled = true;
+        actualizarIndicadorObligatorio(institucionInput, false);
         institucionInput.value = '';
         institucionHidden.value = '';
     }
